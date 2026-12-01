@@ -387,6 +387,31 @@ inline void comment_mark() {
       {tr.x - s, tr.y}, tr, {tr.x, tr.y + s}, IM_COL32(220, 60, 60, 255));
 }
 
+// The fill handle: a small square at the bottom-right corner of the
+// grid cell drawn last.  Pressing it starts a fill drag, which ends
+// when the button comes up; [fill_drop] reports the cell it ends on.
+inline bool g_fill_drag = false;
+
+inline void fill_handle() {
+  const float s = 6.0f * size_scale();
+  const ImVec2 br = g_last_cell_max;
+  const ImVec2 at{br.x - s, br.y - s};
+  ImGui::SetCursorScreenPos(at);
+  ImGui::InvisibleButton("##fill", ImVec2(s, s));
+  if (ImGui::IsItemActivated()) g_fill_drag = true;
+  if (ImGui::IsItemHovered() || g_fill_drag)
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+  ImGui::GetWindowDrawList()->AddRectFilled(at, br,
+                                            ImGui::GetColorU32(ImGuiCol_Text));
+}
+
+inline std::pair<bool, std::pair<int64_t, int64_t>> fill_drop() {
+  if (!g_fill_drag || ImGui::IsMouseDown(ImGuiMouseButton_Left))
+    return {false, {0, 0}};
+  g_fill_drag = false;
+  return {g_hover_set, {g_hover_c, g_hover_r}};
+}
+
 // The name of the user running the program, from the environment.
 inline std::string user_name() {
   for (const char* var : {"USER", "LOGNAME", "USERNAME"}) {
@@ -408,7 +433,7 @@ inline void tooltip(const std::string& text) {
 
 inline cell_event cell_interaction(int64_t c, int64_t r, bool clicked) {
   const ImGuiIO& io = ImGui::GetIO();
-  if (ImGui::IsItemHovered()) {
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
     g_hover_set = true;
     g_hover_c = c;
     g_hover_r = r;

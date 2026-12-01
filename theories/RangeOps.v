@@ -144,6 +144,148 @@ Definition do_fill_right (ls : loop_state) : loop_state :=
            (drop_refs_in_rect tgt br (ls_parse_errs ls)))
   end.
 
+(* ----- Drag-fill ----------------------------------------------------- *)
+(* Dragging the fill handle at the selection's bottom-right corner to a
+   cell below, above, right or left of the selection fills the rows or
+   columns out to it.  Each column (for a fill up or down) or row (for
+   a fill left or right) continues the selection's cells in it: a
+   series of two or more integers with a constant step goes on with
+   that step, and anything else repeats, a formula's references moving
+   as a copy moves them. *)
+
+(* The [count] cells of line [line] from place [start]: down column
+   [line] when [down], else along row [line]. *)
+Fixpoint line_cells (s : Sheet) (down : bool) (line start : int) (count : nat)
+  : list Cell :=
+  match count with
+  | O => nil
+  | S count' =>
+    get_cell s (if down then mkRef line start else mkRef start line)
+      :: line_cells s down line (PrimInt63.add start 1) count'
+  end.
+
+(* Whether [cs] holds integers alone, each exceeding the one before by
+   [d]. *)
+Fixpoint steps_by (cs : list Cell) (d : Z) : bool :=
+  match cs with
+  | CLit a :: rest =>
+    match rest with
+    | nil => true
+    | CLit b :: _ => andb (Z.eqb (Z.sub b a) d) (steps_by rest d)
+    | _ => false
+    end
+  | _ => false
+  end.
+
+(* The step of the series [cs] makes: two or more integers, each the
+   one before plus the same step. *)
+Definition series_step (cs : list Cell) : option Z :=
+  match cs with
+  | CLit a :: rest =>
+    match rest with
+    | CLit b :: _ => if steps_by cs (Z.sub b a) then Some (Z.sub b a) else None
+    | _ => None
+    end
+  | _ => None
+  end.
+
+(* The cell a fill puts at [r], for a selection of [k] cells along each
+   line starting at [tl]. *)
+Definition fill_at (s : Sheet) (tl : CellRef) (k : nat) (down : bool)
+    (r : CellRef) : Cell :=
+  let line := if down then cell_col_of r else cell_row_of r in
+  let start := if down then cell_row_of tl else cell_col_of tl in
+  let pos := if down then cell_row_of r else cell_col_of r in
+  let pat := line_cells s down line start k in
+  let p := Z.sub (Uint63.to_Z pos) (Uint63.to_Z start) in
+  match series_step pat, pat with
+  | Some d, CLit a :: _ => CLit (Z.add a (Z.mul p d))
+  | _, _ =>
+    let i := Z.modulo p (Z.of_nat k) in
+    let shift := Uint63.of_Z (Z.sub p i) in
+    offset_cell (if down then 0 else shift) (if down then shift else 0)
+      (nth (Z.to_nat i) pat CEmpty)
+  end.
+
+(* Fill the rectangle [ftl:fbr] from the selection [tl] of [k] cells a
+   line, as one undo step, and select the selection and the fill. *)
+Definition fill_into (ls : loop_state) (tl : CellRef) (k : nat) (down : bool)
+    (ftl fbr utl ubr : CellRef) : loop_state :=
+  let s := ls_sheet ls in
+  select_rect
+    (commit_doc ls "autofill"
+       (doc_cells ls (sheet_map_rect s ftl fbr (fill_at s tl k down))
+          (drop_keyed_in_rect ftl fbr (ls_edit_buf ls))
+          (drop_refs_in_rect ftl fbr (ls_parse_errs ls))))
+    utl ubr.
+
+Definition span_nat (a b : int) : nat :=
+  S (Z.to_nat (Uint63.to_Z (PrimInt63.sub b a))).
+
+(* Drag-fill from the selection to the cell [t] the fill handle was
+   dropped on: the rows below or above it, or else the columns right or
+   left of it, out to [t].  A drop inside the selection fills
+   nothing. *)
+Definition do_autofill (ls : loop_state) (t : CellRef) : loop_state :=
+  match selection_rect ls with
+  | None => ls
+  | Some (tl, br) =>
+    let lc := cell_col_of tl in let hc := cell_col_of br in
+    let lr := cell_row_of tl in let hr := cell_row_of br in
+    let tc := cell_col_of t in let tr := cell_row_of t in
+    if PrimInt63.ltb hr tr then
+      fill_into ls tl (span_nat lr hr) true
+        (mkRef lc (PrimInt63.add hr 1)) (mkRef hc tr) tl (mkRef hc tr)
+    else if PrimInt63.ltb tr lr then
+      fill_into ls tl (span_nat lr hr) true
+        (mkRef lc tr) (mkRef hc (PrimInt63.sub lr 1)) (mkRef lc tr) br
+    else if PrimInt63.ltb hc tc then
+      fill_into ls tl (span_nat lc hc) false
+        (mkRef (PrimInt63.add hc 1) lr) (mkRef tc hr) tl (mkRef tc hr)
+    else if PrimInt63.ltb tc lc then
+      fill_into ls tl (span_nat lc hc) false
+        (mkRef tc lr) (mkRef (PrimInt63.sub lc 1) hr) (mkRef tc lr) br
+    else ls
+  end.
+
+(* The fill handle's drop, when a fill drag ended this frame. *)
+Definition render_fill_drop (ls : loop_state) : itree imguiE loop_state :=
+  d <- fill_drop ;;
+  let '(dropped, at_) := d in
+  let '(c, r) := at_ in
+  Ret (if dropped then do_autofill ls (mkRef c r) else ls).
+
+Definition fill_test_state : loop_state :=
+  let s := set_cell new_sheet (mkRef 0 2) (CLit 5%Z) in
+  let s := set_cell s (mkRef 0 3) (CLit 7%Z) in
+  let s := set_cell s (mkRef 1 2) (CStr "x") in
+  let s := set_cell s (mkRef 1 3) (CStr "y") in
+  let s := set_cell s (mkRef 2 2) (CForm (EAdd (ERef (mkRef 0 2)) (EInt 1%Z))) in
+  let ls := commit_doc initial_loop_state "test" (doc_cells initial_loop_state s nil nil) in
+  extend_selection (select_cell ls (mkRef 0 2)) (mkRef 2 3).
+
+(* Down to row 6: the series 5, 7 goes on, x, y repeats, and the
+   formula's reference moves two rows a repeat. *)
+Theorem autofill_down_smoke :
+  let ls := do_autofill fill_test_state (mkRef 0 5) in
+  map (fun r => get_cell (ls_sheet ls) r)
+      [mkRef 0 4; mkRef 0 5; mkRef 1 4; mkRef 1 5; mkRef 2 4]
+  = [CLit 9%Z; CLit 11%Z; CStr "x"; CStr "y";
+     CForm (EAdd (ERef (mkRef 0 4)) (EInt 1%Z))].
+Proof. vm_compute. reflexivity. Qed.
+
+(* Up to row 1: the series runs back to 1, 3. *)
+Theorem autofill_up_smoke :
+  let ls := do_autofill fill_test_state (mkRef 0 0) in
+  (get_cell (ls_sheet ls) (mkRef 0 0), get_cell (ls_sheet ls) (mkRef 0 1))
+  = (CLit 1%Z, CLit 3%Z).
+Proof. vm_compute. reflexivity. Qed.
+
+(* A drop inside the selection fills nothing. *)
+Theorem autofill_inside_smoke :
+  ls_undo (do_autofill fill_test_state (mkRef 1 3)) = ls_undo fill_test_state.
+Proof. vm_compute. reflexivity. Qed.
+
 (* ----- Sort -------------------------------------------------------- *)
 
 (* What a row sorts by: its key cell's value. *)

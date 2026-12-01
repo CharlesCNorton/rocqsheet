@@ -23,6 +23,7 @@ From Rocqsheet Require Import SaveLoad.
 From Rocqsheet Require Import Render.
 From Rocqsheet Require Import Menus.
 From Rocqsheet Require Import Shortcuts.
+From Rocqsheet Require Import RangeOps.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -52,7 +53,8 @@ Definition process_frame (ls : loop_state) : itree imguiE (bool * loop_state) :=
     imgui_separator ;;
     ls3 <- render_tab_bar ls2 ;;
     ls4a <- render_grid ls3 ;;
-    ls4 <- render_filter_popup ls4a ;;
+    ls4b0 <- render_fill_drop ls4a ;;
+    ls4 <- render_filter_popup ls4b0 ;;
     render_cell_tip ls4 ;;
     (* Selection summary + sheet aggregate at bottom. *)
     imgui_separator ;;

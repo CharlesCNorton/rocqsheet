@@ -79,6 +79,10 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   down or right and paints the active cell's format across it, Ctrl+B
   turns bold on or off across it, and the Data menu sorts its rows by
   the active cell's column.
+* Dragging the small square at the bottom-right of the selection to a
+  cell below, above, right or left of it fills out to that cell: a
+  series of integers with a constant step continues, and other cells
+  repeat, formulas with their references moved as a copy moves them.
 * Plain input is classified: `42` is an integer, `2.5` and `1e3`
   floats, `2026-06-04` a date, `TRUE` / `FALSE` booleans, and anything
   else text.  Input starting with `=` is a formula.

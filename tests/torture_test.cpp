@@ -1863,6 +1863,48 @@ void test_column_filters() {
                             std::vector<std::string>{"a", "", "b"});
 }
 
+// Dragging the fill handle onto a cell below the selection fills down
+// to it, continuing a series; the drop is reported as the cell under
+// the mouse when the button comes up.
+void test_autofill() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 2}, "5");
+  ls = Edit::commit_to(ls, S::CellRef{0, 3}, "7");
+  ls = State::select_rect(ls, S::CellRef{0, 2}, S::CellRef{0, 3});
+  const auto filled = RangeOps::do_autofill(ls, S::CellRef{0, 5});
+  check("autofill/series", src_at(filled, 0, 4) == "9" && src_at(filled, 0, 5) == "11");
+  check("autofill/undo", src_at(Edit::do_undo(filled), 0, 4).empty());
+
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  ImVec2 handle{0, 0}, below{0, 0};
+  std::pair<bool, std::pair<int64_t, int64_t>> drop{};
+  auto cells = [&] {
+    imgui_helpers::selectable_cell(0, 0, true, false, "5");
+    imgui_helpers::fill_handle();
+    handle = ImVec2(imgui_helpers::g_last_cell_max.x - 2.0f,
+                    imgui_helpers::g_last_cell_max.y - 2.0f);
+    imgui_helpers::selectable_cell(0, 1, false, false, "");
+    below = ImVec2((imgui_helpers::g_last_cell_min.x + imgui_helpers::g_last_cell_max.x) / 2,
+                   (imgui_helpers::g_last_cell_min.y + imgui_helpers::g_last_cell_max.y) / 2);
+    drop = imgui_helpers::fill_drop();
+  };
+  widget_frame(cells);
+  io.AddMousePosEvent(handle.x, handle.y);
+  widget_frame(cells);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  widget_frame(cells);
+  check("autofill/drag started", imgui_helpers::g_fill_drag);
+  io.AddMousePosEvent(below.x, below.y);
+  widget_frame(cells);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  imgui_helpers::g_hover_set = false;
+  widget_frame(cells);
+  check("autofill/drop on the cell below",
+        drop.first && drop.second.first == 0 && drop.second.second == 1);
+  ImGui::DestroyContext();
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -2014,6 +2056,7 @@ int main() {
   test_print_preview();
   test_comments();
   test_column_filters();
+  test_autofill();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

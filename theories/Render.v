@@ -27,6 +27,14 @@ Open Scope itree_scope.
 Open Scope int63_scope.
 Local Open Scope pstring_scope.
 
+(* Whether [r] is the selection's bottom-right cell, which carries the
+   fill handle. *)
+Definition is_fill_corner (ls : loop_state) (r : CellRef) : bool :=
+  match selection_rect ls with
+  | Some (_, br) => cellref_eqb r br
+  | None => false
+  end.
+
 Definition render_one_cell
     (ls : loop_state) (c r : nat) : itree imguiE loop_state :=
   let ref := ref_at c r in
@@ -50,6 +58,7 @@ Definition render_one_cell
                                    (fmt_border fmt)
                                    (align_to_z (fmt_align fmt)) ;;
   (if has_comments (ls_comments ls) ref then comment_mark else Ret tt) ;;
+  (if is_fill_corner ls ref then fill_handle else Ret tt) ;;
   match ev with
   | CellNone => Ret ls
   | CellExtended => Ret (extend_selection ls ref)

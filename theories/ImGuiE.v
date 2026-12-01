@@ -262,7 +262,13 @@ Inductive imguiE : Type -> Type :=
      the frame Apply or Clear is clicked, with the texts to hide in the
      same form, (false, _) otherwise. *)
   | EFilterPopup      : PrimString.string -> PrimString.string ->
-                        imguiE (bool * PrimString.string).
+                        imguiE (bool * PrimString.string)
+  (* The fill handle, a small square at the bottom-right corner of the
+     grid cell drawn last; pressing it starts a fill drag. *)
+  | EFillHandle       : imguiE unit
+  (* On the frame a fill drag ends over a grid cell: (true, (column,
+     row)) of that cell; (false, _) otherwise. *)
+  | EFillDrop         : imguiE (bool * (int * int)).
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -452,6 +458,8 @@ Definition filter_column : itree imguiE (bool * int) := trigger EFilterColumn.
 Definition filter_popup (values hidden : PrimString.string)
   : itree imguiE (bool * PrimString.string) :=
   trigger (EFilterPopup values hidden).
+Definition fill_handle : itree imguiE unit := trigger EFillHandle.
+Definition fill_drop : itree imguiE (bool * (int * int)) := trigger EFillDrop.
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -557,7 +565,9 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::table_headers_begin()"
     "imgui_helpers::table_header_filter(%a0, %a1, %a2)"
     "imgui_helpers::filter_column()"
-    "imgui_helpers::filter_popup(%a0, %a1)" ]
+    "imgui_helpers::filter_popup(%a0, %a1)"
+    "imgui_helpers::fill_handle()"
+    "imgui_helpers::fill_drop()" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -748,3 +758,7 @@ Crane Extract Inlined Constant filter_column =>
   "imgui_helpers::filter_column()" From "imgui_helpers.h".
 Crane Extract Inlined Constant filter_popup =>
   "imgui_helpers::filter_popup(%a0, %a1)" From "imgui_helpers.h".
+Crane Extract Inlined Constant fill_handle =>
+  "imgui_helpers::fill_handle()" From "imgui_helpers.h".
+Crane Extract Inlined Constant fill_drop =>
+  "imgui_helpers::fill_drop()" From "imgui_helpers.h".
