@@ -639,10 +639,12 @@ Record loop_state : Type := mkLoop {
   (* Named ranges: surface names resolvable to cell refs at parse
      time. *)
   ls_named_ranges : list (PrimString.string * CellRef);
-  (* Selection anchor for range selection: [Some a] with a selected
-     cell [s] spans the rectangle between them; [None] is a
-     single-cell selection. *)
-  ls_sel_anchor : option CellRef;
+  (* The far corner of a range selection: [Some e] selects the
+     rectangle between the active cell [ls_selected] and [e], and
+     [None] the active cell alone.  Shift+click, a drag and
+     Shift+arrows move the far corner; the active cell, which the
+     formula bar shows and a commit writes, stays put. *)
+  ls_sel_extent : option CellRef;
   (* True when the workbook has edits not yet written by a
      user-initiated save.  Set by every mutating commit, cleared by
      save / load.  Drives the 30-second autosave and the
@@ -765,7 +767,7 @@ Definition initial_loop_state : loop_state :=
      ls_col_widths := nil;
      ls_freeze := (0, 0);
      ls_named_ranges := nil;
-     ls_sel_anchor := None;
+     ls_sel_extent := None;
      ls_dirty := false;
      ls_path := default_doc_path;
      ls_rev := 0%Z |}.
@@ -915,10 +917,107 @@ Definition select_cell (ls : loop_state) (r : CellRef) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
-     ls_sel_anchor := None;
+     ls_sel_extent := None;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_rev := ls_rev ls |}.
+
+(* ----- Range selection --------------------------------------------- *)
+
+Definition int_min (a b : int) : int := if PrimInt63.leb a b then a else b.
+Definition int_max (a b : int) : int := if PrimInt63.leb a b then b else a.
+
+(* The rectangle with corners [a] and [b], as (top-left,
+   bottom-right). *)
+Definition rect_of (a b : CellRef) : CellRef * CellRef :=
+  (mkRef (int_min (cell_col_of a) (cell_col_of b))
+         (int_min (cell_row_of a) (cell_row_of b)),
+   mkRef (int_max (cell_col_of a) (cell_col_of b))
+         (int_max (cell_row_of a) (cell_row_of b))).
+
+(* The selected rectangle as (top-left, bottom-right); [None] when no
+   cell is selected. *)
+Definition selection_rect (ls : loop_state) : option (CellRef * CellRef) :=
+  match ls_selected ls with
+  | None => None
+  | Some a =>
+    match ls_sel_extent ls with
+    | Some e => Some (rect_of a e)
+    | None => Some (a, a)
+    end
+  end.
+
+Definition rect_contains (tl br r : CellRef) : bool :=
+  andb (andb (PrimInt63.leb (cell_col_of tl) (cell_col_of r))
+             (PrimInt63.leb (cell_col_of r) (cell_col_of br)))
+       (andb (PrimInt63.leb (cell_row_of tl) (cell_row_of r))
+             (PrimInt63.leb (cell_row_of r) (cell_row_of br))).
+
+Definition in_selection (ls : loop_state) (r : CellRef) : bool :=
+  match selection_rect ls with
+  | None => false
+  | Some (tl, br) => rect_contains tl br r
+  end.
+
+(* [ls] with the far corner of the selection set to [e]. *)
+Definition with_extent (ls : loop_state) (e : option CellRef) : loop_state :=
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_sel_extent := e;
+     ls_dirty := ls_dirty ls;
+     ls_path := ls_path ls;
+     ls_rev := ls_rev ls |}.
+
+(* The selection grown or shrunk to reach [r]: the active cell stays
+   and [r] becomes the far corner.  With no active cell, [r] is
+   selected alone. *)
+Definition extend_selection (ls : loop_state) (r : CellRef) : loop_state :=
+  match ls_selected ls with
+  | None => select_cell ls r
+  | Some a => with_extent ls (if cellref_eqb a r then None else Some r)
+  end.
+
+Theorem extend_selection_rect_smoke :
+  selection_rect
+    (extend_selection (select_cell initial_loop_state (mkRef 3 1)) (mkRef 1 4))
+  = Some (mkRef 1 1, mkRef 3 4).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem in_selection_smoke :
+  let ls := extend_selection (select_cell initial_loop_state (mkRef 3 1))
+                             (mkRef 1 4) in
+  (in_selection ls (mkRef 2 3), in_selection ls (mkRef 0 3),
+   in_selection ls (mkRef 2 5))
+  = (true, false, false).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem select_cell_collapses_selection_smoke :
+  selection_rect
+    (select_cell
+       (extend_selection (select_cell initial_loop_state (mkRef 3 1))
+                         (mkRef 1 4))
+       (mkRef 5 5))
+  = Some (mkRef 5 5, mkRef 5 5).
+Proof. vm_compute. reflexivity. Qed.
 
 (* Rename the active sheet.  Empty names are rejected; sheet
    names persist via the save format's N= directive, so a rename
@@ -949,7 +1048,7 @@ Definition do_rename_sheet (ls : loop_state) (name : PrimString.string)
        ls_col_widths := ls_col_widths ls;
        ls_freeze := ls_freeze ls;
        ls_named_ranges := ls_named_ranges ls;
-       ls_sel_anchor := ls_sel_anchor ls;
+       ls_sel_extent := ls_sel_extent ls;
        ls_dirty := true;
        ls_path := ls_path ls;
        ls_rev := ls_rev ls |}.
@@ -978,7 +1077,7 @@ Definition set_dirty (ls : loop_state) (d : bool) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
-     ls_sel_anchor := ls_sel_anchor ls;
+     ls_sel_extent := ls_sel_extent ls;
      ls_dirty := d;
      ls_path := ls_path ls;
      ls_rev := ls_rev ls |}.
@@ -1006,7 +1105,7 @@ Definition set_path (ls : loop_state) (p : PrimString.string) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
-     ls_sel_anchor := ls_sel_anchor ls;
+     ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := p;
      ls_rev := ls_rev ls |}.
@@ -1033,7 +1132,7 @@ Definition update_fbar (ls : loop_state) (s : PrimString.string) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
-     ls_sel_anchor := ls_sel_anchor ls;
+     ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_rev := ls_rev ls |}.

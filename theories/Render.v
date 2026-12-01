@@ -38,11 +38,7 @@ Definition render_one_cell
       let raw := show_cell (get_cell (ls_sheet ls) resolved) in
       if mem_ref (ls_parse_errs ls) ref then disp_raw else raw
     else disp_raw in
-  let selected :=
-    match ls_selected ls with
-    | None => false
-    | Some sr => cellref_eqb sr ref
-    end in
+  let selected := in_selection ls ref in
   let fmt := lookup_format (ls_formats ls) ref in
   ev <- imgui_selectable_cell_fmt (int_of_nat c) (int_of_nat r)
                                    selected is_err disp
@@ -51,6 +47,7 @@ Definition render_one_cell
                                    (align_to_z (fmt_align fmt)) ;;
   match ev with
   | CellNone => Ret ls
+  | CellExtended => Ret (extend_selection ls ref)
   | _ => Ret (select_cell ls ref)
   end.
 
@@ -404,18 +401,33 @@ Definition aggregate_text (s : Sheet) : PrimString.string :=
   else
     "Sheet is empty"%pstring.
 
-(* The selected cell's label and display text, before the aggregate. *)
+(* The number of cells of the rectangle [tl:br]. *)
+Definition rect_cell_count (tl br : CellRef) : Z :=
+  Z.mul (Z.add (Uint63.to_Z (PrimInt63.sub (cell_col_of br) (cell_col_of tl))) 1)
+        (Z.add (Uint63.to_Z (PrimInt63.sub (cell_row_of br) (cell_row_of tl))) 1).
+
+(* Before the aggregate: the selected cell's label and display text,
+   or the selected range and its cell count. *)
 Definition selection_text (ls : loop_state) : PrimString.string :=
-  match ls_selected ls with
-  | None => ""
-  | Some r =>
-    let '(disp, _) :=
-      cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
-                   (ls_formats ls) r in
-    PrimString.cat "Sel: "%pstring (
-    PrimString.cat (cell_label r) (
-    PrimString.cat " = "%pstring (
-    PrimString.cat disp "    "%pstring)))
+  match ls_selected ls, selection_rect ls with
+  | Some r, Some (tl, br) =>
+    if cellref_eqb tl br then
+      let '(disp, _) :=
+        cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
+                     (ls_formats ls) r in
+      PrimString.cat "Sel: "%pstring (
+      PrimString.cat (cell_label r) (
+      PrimString.cat " = "%pstring (
+      PrimString.cat disp "    "%pstring)))
+    else
+      PrimString.cat "Sel: "%pstring (
+      PrimString.cat (cell_label tl) (
+      PrimString.cat ":"%pstring (
+      PrimString.cat (cell_label br) (
+      PrimString.cat " ("%pstring (
+      PrimString.cat (string_of_z (rect_cell_count tl br))
+                     " cells)    "%pstring)))))
+  | _, _ => ""
   end.
 
 Definition status_bar_text (ls : loop_state) : PrimString.string :=

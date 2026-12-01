@@ -49,7 +49,7 @@ inline GLFWwindow* g_window = nullptr;
 inline std::unique_ptr<ImGuiListClipper> g_clipper;
 inline bool g_clipper_active = false;
 
-enum class cell_event { None, Selected, DoubleClicked };
+enum class cell_event { None, Selected, DoubleClicked, Extended };
 
 // ----- Frame lifecycle --------------------------------------------------
 
@@ -190,6 +190,37 @@ inline void clipper_end() {
 
 // ----- Cell selectables and inline edit ---------------------------------
 
+// The grid's pointer state.  A press on a cell selects it, or with
+// Shift held extends the selection to it; while the left button stays
+// down after a press on a cell, each cell the pointer moves onto
+// extends the selection.
+inline bool g_cell_drag = false;
+inline int64_t g_drag_c = -1;
+inline int64_t g_drag_r = -1;
+
+// The event of the cell whose Selectable was just submitted, given
+// whether that Selectable reported a click.
+inline cell_event cell_interaction(int64_t c, int64_t r, bool clicked) {
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) g_cell_drag = false;
+  const bool dbl =
+      clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+  if (dbl || ImGui::IsItemActivated()) {
+    g_cell_drag = true;
+    g_drag_c = c;
+    g_drag_r = r;
+    if (dbl) return cell_event::DoubleClicked;
+    return io.KeyShift ? cell_event::Extended : cell_event::Selected;
+  }
+  if (g_cell_drag && (c != g_drag_c || r != g_drag_r) &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+    g_drag_c = c;
+    g_drag_r = r;
+    return cell_event::Extended;
+  }
+  return cell_event::None;
+}
+
 // One per-cell widget call: hidden Selectable for hit-testing plus
 // an overlay text rendering of the cell's display value.  Unique ID
 // is established via PushID on the cell coordinates.
@@ -203,8 +234,7 @@ inline cell_event selectable_cell(int64_t c, int64_t r, bool selected,
                  ImGui::GetTextLineHeightWithSpacing()};
   ImVec2 start = ImGui::GetCursorScreenPos();
   bool clicked = ImGui::Selectable("##cell", selected, f, size);
-  bool dbl =
-      clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+  const cell_event ev = cell_interaction(c, r, clicked);
   if (!display.empty()) {
     ImGui::SetCursorScreenPos(start);
     if (is_error)
@@ -214,9 +244,7 @@ inline cell_event selectable_cell(int64_t c, int64_t r, bool selected,
   }
   ImGui::PopID();
   ImGui::PopID();
-  if (dbl) return cell_event::DoubleClicked;
-  if (clicked) return cell_event::Selected;
-  return cell_event::None;
+  return ev;
 }
 
 // Same as [selectable_cell] but applies the per-cell formatting:
@@ -237,8 +265,7 @@ inline cell_event selectable_cell_formatted(
                  ImGui::GetTextLineHeightWithSpacing()};
   ImVec2 start = ImGui::GetCursorScreenPos();
   bool clicked = ImGui::Selectable("##cell_fmt", selected, f, size);
-  bool dbl =
-      clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+  const cell_event ev = cell_interaction(c, r, clicked);
   if (border) {
     ImVec2 a = start;
     ImVec2 b{start.x + size.x, start.y + size.y};
@@ -272,9 +299,7 @@ inline cell_event selectable_cell_formatted(
   }
   ImGui::PopID();
   ImGui::PopID();
-  if (dbl) return cell_event::DoubleClicked;
-  if (clicked) return cell_event::Selected;
-  return cell_event::None;
+  return ev;
 }
 
 // Returns (current buffer contents after this frame, true iff Enter
@@ -536,11 +561,21 @@ inline ImGuiKey named_key(const std::string& k) {
   return ImGuiKey_None;
 }
 
-// A press of the named key with no Ctrl, Alt or Super held, so that
-// Ctrl+arrow and the like reach only their own handlers.
+// A press of the named key with no Ctrl, Shift, Alt or Super held, so
+// that Ctrl+arrow, Shift+arrow and the like reach only their own
+// handlers.
 inline bool key_pressed(const std::string& k) {
   const ImGuiIO& io = ImGui::GetIO();
-  if (io.KeyCtrl || io.KeyAlt || io.KeySuper) return false;
+  if (io.KeyCtrl || io.KeyShift || io.KeyAlt || io.KeySuper) return false;
+  const ImGuiKey key = named_key(k);
+  return key != ImGuiKey_None && ImGui::IsKeyPressed(key);
+}
+
+// A press of the named key with Shift held and no Ctrl, Alt or Super:
+// the selection-extending keys.
+inline bool shift_key_pressed(const std::string& k) {
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyShift || io.KeyCtrl || io.KeyAlt || io.KeySuper) return false;
   const ImGuiKey key = named_key(k);
   return key != ImGuiKey_None && ImGui::IsKeyPressed(key);
 }

@@ -1273,6 +1273,34 @@ void test_exports() {
             html.find("#ERR") != std::string::npos);
 }
 
+// A range selection: extending moves the far corner while the active
+// cell stays, and a plain move collapses the range.
+void test_range_selection() {
+  auto ls = State::select_cell(empty_book(), S::CellRef{2, 3});
+  ls = State::extend_selection(ls, S::CellRef{4, 1});
+  auto rect = State::selection_rect(ls);
+  check("select/rect",
+        rect.has_value() && rect->first.ref_col == 2 &&
+            rect->first.ref_row == 1 && rect->second.ref_col == 4 &&
+            rect->second.ref_row == 3);
+  check("select/active stays",
+        ls.ls_selected.has_value() && ls.ls_selected->ref_col == 2 &&
+            ls.ls_selected->ref_row == 3);
+  check("select/inside", State::in_selection(ls, S::CellRef{3, 2}));
+  check("select/outside", !State::in_selection(ls, S::CellRef{5, 2}));
+  ls = Shortcuts::extend_by(1, 0, ls);
+  rect = State::selection_rect(ls);
+  check("select/shift+right",
+        rect.has_value() && rect->second.ref_col == 5);
+  auto moved = Shortcuts::do_down(ls);
+  check("select/move collapses",
+        !moved.ls_sel_extent.has_value() && moved.ls_selected->ref_row == 4);
+  auto top = Shortcuts::do_up(State::select_cell(empty_book(), S::CellRef{0, 0}));
+  check("select/up at row 1", top.ls_selected->ref_row == 0);
+  auto left = Shortcuts::do_left(State::select_cell(empty_book(), S::CellRef{0, 5}));
+  check("select/left at column A", left.ls_selected->ref_col == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -1311,6 +1339,7 @@ int main() {
   test_grid_edits();
   test_save_load_round_trip();
   test_exports();
+  test_range_selection();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

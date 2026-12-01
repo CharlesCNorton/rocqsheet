@@ -10,11 +10,14 @@ From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Crane Require Import Monads.ITree.
 Open Scope itree_scope.
 
-(* Outcome of a cell selectable for one frame. *)
+(* Outcome of a cell selectable for one frame.  [CellExtended] is a
+   Shift+click on the cell, or the left button, pressed on another
+   cell, dragged onto it: the selection grows to reach the cell. *)
 Inductive cell_event : Type :=
   | CellNone
   | CellSelected
-  | CellDoubleClicked.
+  | CellDoubleClicked
+  | CellExtended.
 
 Inductive imguiE : Type -> Type :=
   | EShouldClose      : imguiE bool
@@ -146,7 +149,10 @@ Inductive imguiE : Type -> Type :=
   (* The file an Open is waiting on while the unsaved-changes prompt
      is up. *)
   | EPendingOpenSet   : PrimString.string -> imguiE unit
-  | EPendingOpenGet   : imguiE PrimString.string.
+  | EPendingOpenGet   : imguiE PrimString.string
+  (* A press of the named key with Shift held and neither Ctrl nor
+     Alt: the selection-extending twin of [EKeyPressed]. *)
+  | EShiftKeyPressed  : PrimString.string -> imguiE bool.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -276,6 +282,8 @@ Definition pending_open_set (path : PrimString.string) : itree imguiE unit :=
   trigger (EPendingOpenSet path).
 Definition pending_open_get : itree imguiE PrimString.string :=
   trigger EPendingOpenGet.
+Definition shift_key_pressed (k : PrimString.string) : itree imguiE bool :=
+  trigger (EShiftKeyPressed k).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -284,8 +292,9 @@ Crane Extract Inductive cell_event =>
   "imgui_helpers::cell_event"
   [ "imgui_helpers::cell_event::None"
     "imgui_helpers::cell_event::Selected"
-    "imgui_helpers::cell_event::DoubleClicked" ]
-  "switch (%scrut) { case imgui_helpers::cell_event::None: { %br0 } break; case imgui_helpers::cell_event::Selected: { %br1 } break; default: { %br2 } break; }"
+    "imgui_helpers::cell_event::DoubleClicked"
+    "imgui_helpers::cell_event::Extended" ]
+  "switch (%scrut) { case imgui_helpers::cell_event::None: { %br0 } break; case imgui_helpers::cell_event::Selected: { %br1 } break; case imgui_helpers::cell_event::DoubleClicked: { %br2 } break; default: { %br3 } break; }"
   From "imgui_helpers.h".
 
 Crane Extract Inductive imguiE => ""
@@ -352,7 +361,8 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::status_store(%a0, %a1)"
     "imgui_helpers::want_text_input()"
     "modal_helpers::pending_open_set(%a0)"
-    "modal_helpers::pending_open_get()" ]
+    "modal_helpers::pending_open_get()"
+    "imgui_helpers::shift_key_pressed(%a0)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h".
 
@@ -487,3 +497,5 @@ Crane Extract Inlined Constant pending_open_set =>
   "modal_helpers::pending_open_set(%a0)" From "modal_helpers.h".
 Crane Extract Inlined Constant pending_open_get =>
   "modal_helpers::pending_open_get()" From "modal_helpers.h".
+Crane Extract Inlined Constant shift_key_pressed =>
+  "imgui_helpers::shift_key_pressed(%a0)" From "imgui_helpers.h".

@@ -558,7 +558,7 @@ Definition with_seed (ls : loop_state) (seed : Z) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
-     ls_sel_anchor := ls_sel_anchor ls;
+     ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_rev := ls_rev ls |}.
@@ -915,7 +915,7 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
        ls_col_widths := nil;
        ls_freeze := (0, 0);
        ls_named_ranges := nil;
-       ls_sel_anchor := None;
+       ls_sel_extent := None;
        ls_dirty := false;
        ls_path := path;
        ls_rev := ls_rev ls |} in
@@ -941,7 +941,7 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
      ls_col_widths := ls_col_widths l;
      ls_freeze := ls_freeze l;
      ls_named_ranges := ls_named_ranges l;
-     ls_sel_anchor := None;
+     ls_sel_extent := None;
      ls_dirty := false;
      ls_path := path;
      ls_rev := Z.add (ls_rev ls) 1 |}.

@@ -20,39 +20,77 @@ Open Scope itree_scope.
 Open Scope int63_scope.
 Local Open Scope pstring_scope.
 
-Definition move_selection (dc dr : int) (ls : loop_state) : loop_state :=
+(* [v + d] held inside [0, n - 1]. *)
+Definition clamp_step (v : int) (d : Z) (n : int) : int :=
+  let x := Z.add (Uint63.to_Z v) d in
+  if Z.ltb x 0%Z then 0
+  else if Z.leb (Uint63.to_Z n) x then PrimInt63.sub n 1
+  else Uint63.of_Z x.
+
+(* The cell [dc] columns and [dr] rows from [r], held inside the
+   grid. *)
+Definition step_ref (r : CellRef) (dc dr : Z) : CellRef :=
+  mkRef (clamp_step (cell_col_of r) dc NUM_COLS)
+        (clamp_step (cell_row_of r) dr NUM_ROWS).
+
+Definition move_selection (dc dr : Z) (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
-  | Some r =>
-    let new_c :=
-      let c1 := PrimInt63.add (cell_col_of r) dc in
-      if PrimInt63.ltb c1 0 then 0
-      else if PrimInt63.leb (int_of_nat num_cols_nat) c1
-      then PrimInt63.sub (int_of_nat num_cols_nat) 1
-      else c1 in
-    let new_r :=
-      let r1 := PrimInt63.add (cell_row_of r) dr in
-      if PrimInt63.ltb r1 0 then 0
-      else if PrimInt63.leb (int_of_nat num_rows_nat) r1
-      then PrimInt63.sub (int_of_nat num_rows_nat) 1
-      else r1 in
-    select_cell ls (mkRef new_c new_r)
+  | Some r => select_cell ls (step_ref r dc dr)
   end.
 
 Definition do_left  (ls : loop_state) : loop_state :=
-  move_selection (PrimInt63.sub 0 1) 0 ls.
+  move_selection (-1)%Z 0%Z ls.
 Definition do_right (ls : loop_state) : loop_state :=
-  move_selection 1 0 ls.
+  move_selection 1%Z 0%Z ls.
 Definition do_up    (ls : loop_state) : loop_state :=
-  move_selection 0 (PrimInt63.sub 0 1) ls.
+  move_selection 0%Z (-1)%Z ls.
 Definition do_down  (ls : loop_state) : loop_state :=
-  move_selection 0 1 ls.
+  move_selection 0%Z 1%Z ls.
 
 (* PageUp / PageDown move 25 rows at a time. *)
 Definition do_page_up (ls : loop_state) : loop_state :=
-  move_selection 0 (PrimInt63.sub 0 25) ls.
+  move_selection 0%Z (-25)%Z ls.
 Definition do_page_down (ls : loop_state) : loop_state :=
-  move_selection 0 25 ls.
+  move_selection 0%Z 25%Z ls.
+
+Theorem do_up_stops_at_top_row :
+  ls_selected (do_up (select_cell initial_loop_state (mkRef 3 0)))
+  = Some (mkRef 3 0).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem do_left_stops_at_first_column :
+  ls_selected (do_left (select_cell initial_loop_state (mkRef 0 7)))
+  = Some (mkRef 0 7).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem do_page_down_stops_at_last_row :
+  ls_selected (do_page_down (select_cell initial_loop_state (mkRef 2 190)))
+  = Some (mkRef 2 199).
+Proof. vm_compute. reflexivity. Qed.
+
+(* The far corner of the selection: the extent when a range is
+   selected, the active cell otherwise. *)
+Definition sel_far_corner (ls : loop_state) : option CellRef :=
+  match ls_sel_extent ls with
+  | Some e => Some e
+  | None => ls_selected ls
+  end.
+
+(* Shift+arrow: the far corner moves [dc] columns and [dr] rows and
+   the active cell stays. *)
+Definition extend_by (dc dr : Z) (ls : loop_state) : loop_state :=
+  match sel_far_corner ls with
+  | None => ls
+  | Some e => extend_selection ls (step_ref e dc dr)
+  end.
+
+Theorem extend_by_keeps_active_cell :
+  let ls := extend_by 1%Z 2%Z
+              (extend_by 1%Z 0%Z (select_cell initial_loop_state (mkRef 4 4))) in
+  (ls_selected ls, selection_rect ls)
+  = (Some (mkRef 4 4), Some (mkRef 4 4, mkRef 6 6)).
+Proof. vm_compute. reflexivity. Qed.
 
 (* Home moves to column 0 of the current row. *)
 Definition do_home (ls : loop_state) : loop_state :=
@@ -86,6 +124,24 @@ Definition do_end (ls : loop_state) : loop_state :=
     let row := cell_row_of r in
     let last := last_nonempty_in_row (ls_sheet ls) row 0 270 0 in
     select_cell ls (mkRef last row)
+  end.
+
+(* Shift+Home: the far corner moves to column A of its row. *)
+Definition extend_home (ls : loop_state) : loop_state :=
+  match sel_far_corner ls with
+  | None => ls
+  | Some e => extend_selection ls (mkRef 0 (cell_row_of e))
+  end.
+
+(* Shift+End: the far corner moves to the last filled column of its
+   row. *)
+Definition extend_end (ls : loop_state) : loop_state :=
+  match sel_far_corner ls with
+  | None => ls
+  | Some e =>
+    let row := cell_row_of e in
+    extend_selection ls
+      (mkRef (last_nonempty_in_row (ls_sheet ls) row 0 270 0) row)
   end.
 
 (* Ctrl+arrow jumps to the next non-empty cell in the direction,
@@ -166,7 +222,7 @@ Definition set_view (ls : loop_state) (show : bool) (zoom : Z) (auto : bool)
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
-     ls_sel_anchor := ls_sel_anchor ls;
+     ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_rev := ls_rev ls |}.
@@ -290,4 +346,25 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
   let ls30 := cond_apply (andb grid ins_col) do_insert_col ls29 in
   del_col <- ctrl_shift_key_pressed "d" ;;
   let ls31 := cond_apply (andb grid del_col) do_delete_col ls30 in
-  Ret ls31.
+  (* Shift with an arrow, PageUp / PageDown, Home or End moves the far
+     corner of the selection; Shift+Tab selects the cell to the
+     left. *)
+  su <- shift_key_pressed "Up" ;;
+  let ls32 := cond_apply (andb grid su) (extend_by 0%Z (-1)%Z) ls31 in
+  sd <- shift_key_pressed "Down" ;;
+  let ls33 := cond_apply (andb grid sd) (extend_by 0%Z 1%Z) ls32 in
+  sl <- shift_key_pressed "Left" ;;
+  let ls34 := cond_apply (andb grid sl) (extend_by (-1)%Z 0%Z) ls33 in
+  sr <- shift_key_pressed "Right" ;;
+  let ls35 := cond_apply (andb grid sr) (extend_by 1%Z 0%Z) ls34 in
+  spu <- shift_key_pressed "PageUp" ;;
+  let ls36 := cond_apply (andb grid spu) (extend_by 0%Z (-25)%Z) ls35 in
+  spd <- shift_key_pressed "PageDown" ;;
+  let ls37 := cond_apply (andb grid spd) (extend_by 0%Z 25%Z) ls36 in
+  sh <- shift_key_pressed "Home" ;;
+  let ls38 := cond_apply (andb grid sh) extend_home ls37 in
+  se <- shift_key_pressed "End" ;;
+  let ls39 := cond_apply (andb grid se) extend_end ls38 in
+  stab <- shift_key_pressed "Tab" ;;
+  let ls40 := cond_apply (andb grid stab) do_left ls39 in
+  Ret ls40.
