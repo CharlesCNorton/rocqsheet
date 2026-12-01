@@ -1386,13 +1386,97 @@ void test_clipboard_blocks() {
 }
 
 // The display preferences round-trip through the config text, which
-// ignores unknown keys and out-of-range values.
+// ignores unknown keys and out-of-range values; accessibility mode
+// raises the text size and scale in effect to at least 18 px and 125%.
 void test_prefs() {
-  auto p = prefs_helpers::parse("theme=3\nunknown=9\n");
+  namespace P = prefs_helpers;
+  auto p = P::parse("theme=3\nunknown=9\n");
   check("prefs/theme", p.theme == 3);
-  check("prefs/round trip",
-        prefs_helpers::parse(prefs_helpers::serialize(p)).theme == 3);
-  check("prefs/out of range", prefs_helpers::parse("theme=7\n").theme == 1);
+  check("prefs/round trip", P::parse(P::serialize(p)).theme == 3);
+  check("prefs/out of range", P::parse("theme=7\n").theme == 1);
+
+  auto q = P::parse("font_px=22\nui_scale=150\naccessible=1\n");
+  check("prefs/text size", q.font_px == 22);
+  check("prefs/ui scale", q.ui_scale == 150);
+  check("prefs/accessible", q.accessible == 1);
+  check("prefs/round trip all", P::parse(P::serialize(q)) == q);
+  check("prefs/text size range",
+        P::parse("font_px=7\n").font_px == 13 &&
+        P::parse("font_px=41\n").font_px == 13);
+  check("prefs/scale range",
+        P::parse("ui_scale=49\n").ui_scale == 100 &&
+        P::parse("ui_scale=301\n").ui_scale == 100);
+  check("prefs/malformed", P::parse("font_px=\nui_scale=x\n") == P::Prefs{});
+
+  P::Prefs d;
+  check("prefs/default font", P::font_px(d) == 13.0f);
+  d.font_px = 15;
+  d.ui_scale = 125;
+  check("prefs/scaled font rounds", P::font_px(d) == 19.0f);
+  P::Prefs a;
+  a.accessible = 1;
+  check("prefs/accessible floor",
+        P::base_font_px(a) == 18 && P::scale_pct(a) == 125 &&
+        P::font_px(a) == 23.0f);
+  a.font_px = 22;
+  a.ui_scale = 150;
+  check("prefs/accessible keeps larger",
+        P::base_font_px(a) == 22 && P::scale_pct(a) == 150);
+  a.accessible = 0;
+  a.font_px = 10;
+  a.ui_scale = 100;
+  check("prefs/accessible off",
+        P::base_font_px(a) == 10 && P::scale_pct(a) == 100);
+}
+
+// One frame of a two-column table through the app's table helpers, in
+// an ImGui context with no backend; [user_width], when positive, is a
+// width set on the first column the way a drag of its border sets it.
+// Returns the width the first column then asks for.
+float table_frame(int64_t width, float user_width) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.DeltaTime = 1.0f / 60.0f;
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(0, 0));
+  ImGui::SetNextWindowSize(ImVec2(1280, 800));
+  ImGui::Begin("widths");
+  float got = -1.0f;
+  if (imgui_helpers::begin_table("t", 2)) {
+    imgui_helpers::table_setup_column("A", width);
+    imgui_helpers::table_setup_column("B", 80);
+    if (user_width > 0.0f) ImGui::TableSetColumnWidth(0, user_width);
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    got = ImGui::GetCurrentTable()->Columns[0].WidthRequest;
+    imgui_helpers::end_table();
+  }
+  ImGui::End();
+  ImGui::Render();
+  return got;
+}
+
+// A column width the app gives reaches the table after the table
+// exists, scaled with the font; a width the user set stands until the
+// app gives the column another.
+void test_column_widths() {
+  ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280, 800);
+  prefs_helpers::g_prefs = prefs_helpers::Prefs{};
+  prefs_helpers::build_font_atlas();
+  check("widths/initial", table_frame(100, 0) == 100.0f);
+  check("widths/unchanged", table_frame(100, 0) == 100.0f);
+  check("widths/given later", table_frame(150, 0) == 150.0f);
+  check("widths/user set", table_frame(150, 120.0f) == 120.0f);
+  check("widths/user width stands", table_frame(150, 0) == 120.0f);
+  check("widths/given again", table_frame(90, 0) == 90.0f);
+  prefs_helpers::g_prefs.font_px = 26;
+  prefs_helpers::build_font_atlas();
+  check("widths/font size", ImGui::GetIO().Fonts->Fonts[0]->FontSize == 26.0f);
+  check("widths/follow font", table_frame(90, 0) == 180.0f);
+  prefs_helpers::g_prefs = prefs_helpers::Prefs{};
+  ImGui::DestroyContext();
 }
 
 }  // namespace
@@ -1437,6 +1521,7 @@ int main() {
   test_range_ops();
   test_clipboard_blocks();
   test_prefs();
+  test_column_widths();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

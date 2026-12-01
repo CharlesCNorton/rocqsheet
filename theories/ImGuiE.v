@@ -158,10 +158,15 @@ Inductive imguiE : Type -> Type :=
   (* Whether the text is the app's last copy, and the cell it was copied
      from. *)
   | EClipOrigin       : PrimString.string -> imguiE (bool * (int * int))
-  (* The colour theme, a user preference kept outside the workbook:
-     0 light, 1 dark, 2 high-contrast light, 3 high-contrast dark. *)
-  | EThemeGet         : imguiE Z
-  | EThemeSet         : Z -> imguiE unit.
+  (* A display preference, kept per user outside the workbook, by key:
+     "theme" (0 light, 1 dark, 2 high-contrast light, 3 high-contrast
+     dark), "font_px" (the text size in pixels at 100% scale),
+     "ui_scale" (a percentage) and "accessible" (0 or 1); reading
+     "text_px" or "scale_pct" gives the text size or scale in effect,
+     which accessibility mode raises to at least 18 px and 125%.  A
+     value outside the key's range is not stored. *)
+  | EPrefGet          : PrimString.string -> imguiE Z
+  | EPrefSet          : PrimString.string -> Z -> imguiE unit.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -297,8 +302,10 @@ Definition clip_origin_set (t : PrimString.string) (c r : int)
   : itree imguiE unit := trigger (EClipOriginSet t c r).
 Definition clip_origin (t : PrimString.string)
   : itree imguiE (bool * (int * int)) := trigger (EClipOrigin t).
-Definition theme_get : itree imguiE Z := trigger EThemeGet.
-Definition theme_set (t : Z) : itree imguiE unit := trigger (EThemeSet t).
+Definition pref_get (key : PrimString.string) : itree imguiE Z :=
+  trigger (EPrefGet key).
+Definition pref_set (key : PrimString.string) (v : Z) : itree imguiE unit :=
+  trigger (EPrefSet key v).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -380,8 +387,8 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::shift_key_pressed(%a0)"
     "imgui_helpers::clip_origin_set(%a0, %a1, %a2)"
     "imgui_helpers::clip_origin(%a0)"
-    "prefs_helpers::theme()"
-    "prefs_helpers::set_theme(%a0)" ]
+    "prefs_helpers::pref(%a0)"
+    "prefs_helpers::set_pref(%a0, %a1)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -522,7 +529,7 @@ Crane Extract Inlined Constant clip_origin_set =>
   "imgui_helpers::clip_origin_set(%a0, %a1, %a2)" From "imgui_helpers.h".
 Crane Extract Inlined Constant clip_origin =>
   "imgui_helpers::clip_origin(%a0)" From "imgui_helpers.h".
-Crane Extract Inlined Constant theme_get =>
-  "prefs_helpers::theme()" From "prefs_helpers.h".
-Crane Extract Inlined Constant theme_set =>
-  "prefs_helpers::set_theme(%a0)" From "prefs_helpers.h".
+Crane Extract Inlined Constant pref_get =>
+  "prefs_helpers::pref(%a0)" From "prefs_helpers.h".
+Crane Extract Inlined Constant pref_set =>
+  "prefs_helpers::set_pref(%a0, %a1)" From "prefs_helpers.h".

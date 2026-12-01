@@ -1,17 +1,23 @@
 // Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License.
 //
 // Per-user display preferences, persisted at ~/.config/rocqsheet/config
-// as "key=value" lines: the colour theme.  They belong to the user,
-// not the workbook, so the save file does not carry them.
+// as "key=value" lines: the colour theme, the text size, the UI scale
+// and the accessibility mode.  They belong to the user, not the
+// workbook, so the save file does not carry them.
 //
 // Themes: 0 light, 1 dark, 2 high-contrast light, 3 high-contrast
-// dark.
+// dark.  The text size is the font's pixel height at 100% scale; the
+// UI scale, a percentage, multiplies the font and every padding and
+// spacing.  Accessibility mode raises the text size to at least 18 px
+// and the scale to at least 125%.
 
 #ifndef ROCQSHEET_PREFS_HELPERS_H
 #define ROCQSHEET_PREFS_HELPERS_H
 
 #include <imgui.h>
+#include <imgui_impl_opengl3.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -20,12 +26,17 @@
 #include <string>
 #include <system_error>
 
+#include "imgui_helpers.h"
 #include "recent_helpers.h"
 
 namespace prefs_helpers {
 
 struct Prefs {
   int64_t theme = 1;
+  int64_t font_px = 13;
+  int64_t ui_scale = 100;
+  int64_t accessible = 0;
+  bool operator==(const Prefs&) const = default;
 };
 
 inline Prefs g_prefs;
@@ -34,8 +45,17 @@ inline std::filesystem::path prefs_path() {
   return recent_helpers::config_dir() / "config";
 }
 
+// [p] with [key] set to [v] when [v] is in the key's range.
+inline bool set_field(Prefs& p, const std::string& key, long long v) {
+  if (key == "theme" && v >= 0 && v <= 3) { p.theme = v; return true; }
+  if (key == "font_px" && v >= 8 && v <= 40) { p.font_px = v; return true; }
+  if (key == "ui_scale" && v >= 50 && v <= 300) { p.ui_scale = v; return true; }
+  if (key == "accessible" && (v == 0 || v == 1)) { p.accessible = v; return true; }
+  return false;
+}
+
 // The preferences a config text sets, over the defaults; unknown keys
-// and malformed values are ignored.
+// and out-of-range or malformed values are ignored.
 inline Prefs parse(const std::string& text) {
   Prefs p;
   std::istringstream in(text);
@@ -43,17 +63,32 @@ inline Prefs parse(const std::string& text) {
   while (std::getline(in, line)) {
     const auto eq = line.find('=');
     if (eq == std::string::npos) continue;
-    const std::string key = line.substr(0, eq);
     char* end = nullptr;
     const long long v = std::strtoll(line.c_str() + eq + 1, &end, 10);
     if (end == line.c_str() + eq + 1) continue;
-    if (key == "theme" && v >= 0 && v <= 3) p.theme = v;
+    set_field(p, line.substr(0, eq), v);
   }
   return p;
 }
 
 inline std::string serialize(const Prefs& p) {
-  return "theme=" + std::to_string(p.theme) + "\n";
+  return "theme=" + std::to_string(p.theme) + "\n" +
+         "font_px=" + std::to_string(p.font_px) + "\n" +
+         "ui_scale=" + std::to_string(p.ui_scale) + "\n" +
+         "accessible=" + std::to_string(p.accessible) + "\n";
+}
+
+// The text size and UI scale in effect, accessibility mode included.
+inline int64_t base_font_px(const Prefs& p) {
+  return p.accessible ? std::max<int64_t>(p.font_px, 18) : p.font_px;
+}
+inline int64_t scale_pct(const Prefs& p) {
+  return p.accessible ? std::max<int64_t>(p.ui_scale, 125) : p.ui_scale;
+}
+// The font's pixel height: the text size times the scale, to the
+// nearest whole pixel.
+inline float font_px(const Prefs& p) {
+  return static_cast<float>((base_font_px(p) * scale_pct(p) + 50) / 100);
 }
 
 inline void save() {
@@ -103,8 +138,13 @@ inline void high_contrast(bool dark) {
   }
 }
 
-inline void apply_theme() {
+// The style from scratch: the theme's colours and borders, then every
+// size scaled.  The pixel sizes the app passes in (column widths, the
+// reference box, chart and button sizes) follow the font through
+// imgui_helpers::size_scale.
+inline void apply_style() {
   ImGuiStyle& st = ImGui::GetStyle();
+  st = ImGuiStyle();
   switch (g_prefs.theme) {
     case 0: ImGui::StyleColorsLight(); break;
     case 2: high_contrast(false); break;
@@ -115,10 +155,34 @@ inline void apply_theme() {
   st.FrameBorderSize = hc ? 1.0f : 0.0f;
   st.WindowBorderSize = 1.0f;
   st.PopupBorderSize = 1.0f;
+  st.ScaleAllSizes(static_cast<float>(scale_pct(g_prefs)) / 100.0f);
 }
 
-// Read the config file and apply it; called once the ImGui context
-// exists.
+// The font atlas rebuilt at the text size in effect.
+inline void build_font_atlas() {
+  ImGuiIO& io = ImGui::GetIO();
+  io.Fonts->Clear();
+  ImFontConfig cfg;
+  cfg.SizePixels = font_px(g_prefs);
+  io.Fonts->AddFontDefault(&cfg);
+  io.Fonts->Build();
+}
+
+// Set when the text size changed; the next frame rebuilds the font
+// atlas and its texture before the frame starts.
+inline bool g_fonts_dirty = false;
+
+inline void before_frame() {
+  if (!g_fonts_dirty) return;
+  g_fonts_dirty = false;
+  build_font_atlas();
+  ImGui_ImplOpenGL3_DestroyFontsTexture();
+  ImGui_ImplOpenGL3_CreateFontsTexture();
+}
+
+// Read the config file and apply it.  Called once the ImGui context
+// exists and before the first frame, whose backend set-up uploads the
+// font atlas built here.
 inline void load() {
   std::ifstream in(prefs_path());
   if (in.is_open()) {
@@ -126,15 +190,33 @@ inline void load() {
     ss << in.rdbuf();
     g_prefs = parse(ss.str());
   }
-  apply_theme();
+  apply_style();
+  build_font_atlas();
+  imgui_helpers::g_before_frame = before_frame;
 }
 
-inline int64_t theme() { return g_prefs.theme; }
+// The preference [key]: the stored "theme", "font_px", "ui_scale" and
+// "accessible", or the text size and scale in effect, "text_px" and
+// "scale_pct".
+inline int64_t pref(const std::string& key) {
+  if (key == "theme") return g_prefs.theme;
+  if (key == "font_px") return g_prefs.font_px;
+  if (key == "ui_scale") return g_prefs.ui_scale;
+  if (key == "accessible") return g_prefs.accessible;
+  if (key == "text_px") return base_font_px(g_prefs);
+  if (key == "scale_pct") return scale_pct(g_prefs);
+  return 0;
+}
 
-inline void set_theme(int64_t t) {
-  if (t < 0 || t > 3 || t == g_prefs.theme) return;
-  g_prefs.theme = t;
-  apply_theme();
+// Set the stored preference [key] to [v] when [v] is in its range,
+// restyle, and save.
+inline void set_pref(const std::string& key, int64_t v) {
+  Prefs next = g_prefs;
+  if (!set_field(next, key, v) || next == g_prefs) return;
+  const float old_px = font_px(g_prefs);
+  g_prefs = next;
+  apply_style();
+  if (font_px(g_prefs) != old_px) g_fonts_dirty = true;
   save();
 }
 

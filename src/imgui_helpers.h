@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #include <GLFW/glfw3.h>
@@ -65,7 +66,12 @@ inline void set_should_close(bool v) {
 }
 inline void poll_events() { glfwPollEvents(); }
 
+// Run at the start of each frame before the backends start it; the
+// display preferences rebuild the font atlas there.
+inline void (*g_before_frame)() = nullptr;
+
 inline void new_frame() {
+  if (g_before_frame) g_before_frame();
   ImGui_ImplOpenGL3_NewFrame();
   ImGui_ImplGlfw_NewFrame();
   ImGui::NewFrame();
@@ -148,11 +154,31 @@ inline void table_setup_freeze(int64_t cols, int64_t rows) {
   ImGui::TableSetupScrollFreeze(static_cast<int>(cols),
                                 static_cast<int>(rows));
 }
+// The ratio of the font in use to the 13 px font that the pixel sizes
+// the app passes in were chosen for.
+inline float size_scale() { return ImGui::GetFontSize() / 13.0f; }
+
+// The width each table column was last given, by table ID and column.
+// ImGui reads a column's initial width only when it creates the table,
+// so a column given a new width (a zoom, the Column Width prompt, a
+// change of text size) is resized explicitly; a width the user dragged
+// stands until the app gives the column another.
+inline std::unordered_map<uint64_t, float> g_col_width_given;
+
 inline void table_setup_column(const std::string& label, int64_t width) {
+  const float w = static_cast<float>(width) * size_scale();
   ImGui::TableSetupColumn(
       label.c_str(),
-      ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide,
-      static_cast<float>(width));
+      ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, w);
+  ImGuiTable* t = ImGui::GetCurrentTable();
+  if (t == nullptr || t->IsInitializing) return;
+  const int n = t->DeclColumnsCount - 1;
+  const uint64_t key =
+      (static_cast<uint64_t>(t->ID) << 32) | static_cast<uint32_t>(n);
+  const auto it = g_col_width_given.find(key);
+  if (it != g_col_width_given.end() && it->second == w) return;
+  g_col_width_given[key] = w;
+  ImGui::TableSetColumnWidth(n, w);
 }
 inline void table_headers_row() { ImGui::TableHeadersRow(); }
 inline void table_next_row() { ImGui::TableNextRow(); }
@@ -618,7 +644,7 @@ inline bool ctrl_arrow_pressed(const std::string& k) {
 // cell ref (e.g. "A1") in the formula bar.
 
 inline void fbar_ref_label(const std::string& s) {
-  ImGui::SetNextItemWidth(80.0f);
+  ImGui::SetNextItemWidth(80.0f * size_scale());
   std::string buf = s;
   buf.resize(buf.size() + 16);
   ImGui::InputText("##ref", buf.data(), buf.size() + 1,

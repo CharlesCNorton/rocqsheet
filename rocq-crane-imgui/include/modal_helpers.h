@@ -54,6 +54,12 @@ inline void consume_pending(const char* id) {
   }
 }
 
+// A button [w] pixels wide at the 13 px font, wider in proportion at a
+// larger one.
+inline bool button(const char* label, float w) {
+  return ImGui::Button(label, ImVec2(w * ImGui::GetFontSize() / 13.0f, 0));
+}
+
 // Generic confirm prompt.  Returns 1 on the OK frame, 2 on the
 // Cancel frame, 0 otherwise.
 inline int64_t confirm(const std::string& id, const std::string& msg) {
@@ -63,13 +69,13 @@ inline int64_t confirm(const std::string& id, const std::string& msg) {
                              ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::TextUnformatted(msg.c_str());
     ImGui::Separator();
-    if (ImGui::Button("OK", ImVec2(120, 0))) {
+    if (button("OK", 120)) {
       result = 1;
       ImGui::CloseCurrentPopup();
     }
     ImGui::SetItemDefaultFocus();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+    if (button("Cancel", 120)) {
       result = 2;
       ImGui::CloseCurrentPopup();
     }
@@ -121,14 +127,14 @@ inline std::pair<bool, std::string> text_prompt(const std::string& id,
                              ImGuiWindowFlags_AlwaysAutoResize)) {
     ImGui::InputText(label.c_str(), buf, sizeof buf);
     ImGui::Separator();
-    if (ImGui::Button("OK", ImVec2(120, 0))) {
+    if (button("OK", 120)) {
       done = true;
       out = buf;
       buf[0] = '\0';
       ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+    if (button("Cancel", 120)) {
       buf[0] = '\0';
       ImGui::CloseCurrentPopup();
     }
@@ -152,14 +158,14 @@ inline std::pair<bool, std::pair<std::string, std::string>> find_replace() {
     ImGui::InputText("Find (integer)", find_buf, sizeof find_buf);
     ImGui::InputText("Replace with", repl_buf, sizeof repl_buf);
     ImGui::Separator();
-    if (ImGui::Button("Replace All", ImVec2(140, 0))) {
+    if (button("Replace All", 140)) {
       done = true;
       find_text = find_buf;
       repl_text = repl_buf;
       ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+    if (button("Cancel", 120)) {
       ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();

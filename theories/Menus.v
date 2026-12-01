@@ -134,17 +134,86 @@ Definition data_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls3 := cond_apply desc_clicked (do_sort true) ls2 in
   Ret ls3.
 
-(* One entry of the Theme menu: ticked when [k] is the current theme
-   [cur]; choosing it makes [k] the theme. *)
-Definition theme_item (cur k : Z) (name : PrimString.string)
-  : itree imguiE unit :=
+(* One entry of a preference menu: ticked when [cur], the value in
+   effect, is [v]; choosing it sets the preference [key] to [v]. *)
+Definition pref_item (key : PrimString.string) (cur v : Z)
+    (name : PrimString.string) (enabled : bool) : itree imguiE unit :=
   clicked <- imgui_menu_item
-               (PrimString.cat (if Z.eqb cur k then "[x] " else "[ ] ") name)
-               true ;;
-  if clicked then theme_set k else Ret tt.
+               (PrimString.cat (if Z.eqb cur v then "[x] " else "[ ] ") name)
+               enabled ;;
+  if clicked then pref_set key v else Ret tt.
+
+(* The text sizes Larger Text and Smaller Text step through, in pixels
+   at 100% scale, ascending; 13 px is the default. *)
+Definition text_steps : list Z := [10; 12; 13; 15; 18; 22; 26; 32]%Z.
+Definition default_text_px : Z := 13%Z.
+
+(* The first step above [px], or [px] when no step is. *)
+Fixpoint step_up (steps : list Z) (px : Z) : Z :=
+  match steps with
+  | nil => px
+  | s :: rest => if Z.ltb px s then s else step_up rest px
+  end.
+
+(* The last step of the ascending [steps] below [px], or [best] when no
+   step is. *)
+Fixpoint step_down_from (steps : list Z) (px best : Z) : Z :=
+  match steps with
+  | nil => best
+  | s :: rest => if Z.ltb s px then step_down_from rest px s else best
+  end.
+
+Definition step_down (steps : list Z) (px : Z) : Z :=
+  step_down_from steps px px.
+
+Lemma step_up_default : step_up text_steps 13 = 15%Z.
+Proof. reflexivity. Qed.
+Lemma step_up_between : step_up text_steps 14 = 15%Z.
+Proof. reflexivity. Qed.
+Lemma step_up_largest : step_up text_steps 32 = 32%Z.
+Proof. reflexivity. Qed.
+Lemma step_down_default : step_down text_steps 13 = 12%Z.
+Proof. reflexivity. Qed.
+Lemma step_down_between : step_down text_steps 14 = 13%Z.
+Proof. reflexivity. Qed.
+Lemma step_down_smallest : step_down text_steps 10 = 10%Z.
+Proof. reflexivity. Qed.
+
+(* The Text Size menu: the text size, the UI scale, and accessibility
+   mode, which raises the two to at least 18 px and 125% and holds
+   them while it is on. *)
+Definition text_size_menu (ls : loop_state) : itree imguiE loop_state :=
+  acc <- pref_get "accessible" ;;
+  let free := negb (Z.eqb acc 1%Z) in
+  px <- pref_get "text_px" ;;
+  _ <- imgui_menu_item
+         (PrimString.cat "Text Size: "
+            (PrimString.cat (string_of_z px) " px")) false ;;
+  let up := step_up text_steps px in
+  up_clicked <- imgui_menu_item "Larger Text" (andb free (Z.ltb px up)) ;;
+  (if up_clicked then pref_set "font_px" up else Ret tt) ;;
+  let down := step_down text_steps px in
+  down_clicked <- imgui_menu_item "Smaller Text" (andb free (Z.ltb down px)) ;;
+  (if down_clicked then pref_set "font_px" down else Ret tt) ;;
+  dflt_clicked <- imgui_menu_item "Default Text Size"
+                    (andb free (negb (Z.eqb px default_text_px))) ;;
+  (if dflt_clicked then pref_set "font_px" default_text_px else Ret tt) ;;
+  imgui_separator ;;
+  sc <- pref_get "scale_pct" ;;
+  pref_item "ui_scale" sc 100%Z "UI Scale 100%" free ;;
+  pref_item "ui_scale" sc 125%Z "UI Scale 125%" free ;;
+  pref_item "ui_scale" sc 150%Z "UI Scale 150%" free ;;
+  pref_item "ui_scale" sc 200%Z "UI Scale 200%" free ;;
+  imgui_separator ;;
+  acc_clicked <- imgui_menu_item
+                   (if free then "[ ] Accessibility Mode"
+                    else "[x] Accessibility Mode") true ;;
+  (if acc_clicked then pref_set "accessible" (if free then 1%Z else 0%Z)
+   else Ret tt) ;;
+  Ret ls.
 
 (* View menu: Show Formulas + Auto-Recalc toggles, Zoom controls,
-   freeze panes, column width and the colour theme. *)
+   freeze panes, column width, the colour theme and the text size. *)
 Definition view_menu (ls : loop_state) : itree imguiE loop_state :=
   let sf_label :=
     if ls_show_formulas ls
@@ -176,18 +245,21 @@ Definition view_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls7 := cond_apply unf_clicked do_unfreeze ls6 in
   cw_clicked <- imgui_menu_item "Set Column Width..." has_sel ;;
   (if cw_clicked then modal_open "Column Width" else Ret tt) ;;
-  (* The colour theme is the user's preference, kept outside the
-     workbook. *)
+  (* The colour theme and the text size are the user's preferences,
+     kept outside the workbook. *)
   theme_open <- imgui_begin_menu "Theme" ;;
   (if theme_open then
-     cur <- theme_get ;;
-     theme_item cur 0%Z "Light" ;;
-     theme_item cur 1%Z "Dark" ;;
-     theme_item cur 2%Z "High Contrast Light" ;;
-     theme_item cur 3%Z "High Contrast Dark" ;;
+     cur <- pref_get "theme" ;;
+     pref_item "theme" cur 0%Z "Light" true ;;
+     pref_item "theme" cur 1%Z "Dark" true ;;
+     pref_item "theme" cur 2%Z "High Contrast Light" true ;;
+     pref_item "theme" cur 3%Z "High Contrast Dark" true ;;
      imgui_end_menu
    else Ret tt) ;;
-  Ret ls7.
+  text_open <- imgui_begin_menu "Text Size" ;;
+  if text_open then
+    ls8 <- text_size_menu ls7 ;; imgui_end_menu ;; Ret ls8
+  else Ret ls7.
 
 Definition render_menu_bar (ls : loop_state) : itree imguiE loop_state :=
   open <- imgui_begin_menu_bar ;;

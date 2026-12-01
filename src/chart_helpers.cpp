@@ -17,8 +17,10 @@ void chart_render(int64_t kind, const List<int64_t>& values,
   std::vector<int64_t> vs;
   list_helpers::list_to_vec(values, vs);
 
+  // Sizes are chosen for the 13 px font and follow the font in use.
+  const float k = ImGui::GetFontSize() / 13.0f;
   ImVec2 pos = ImGui::GetCursorScreenPos();
-  const ImVec2 size{320.0f, 160.0f};
+  const ImVec2 size{320.0f * k, 160.0f * k};
   ImDrawList* dl = ImGui::GetWindowDrawList();
   dl->AddRectFilled(pos, {pos.x + size.x, pos.y + size.y},
                     IM_COL32(30, 30, 36, 255));
@@ -27,7 +29,7 @@ void chart_render(int64_t kind, const List<int64_t>& values,
 
   if (vs.empty()) {
     if (!title.empty())
-      dl->AddText({pos.x + 6, pos.y + 2},
+      dl->AddText({pos.x + 6.0f * k, pos.y + 2.0f * k},
                   IM_COL32(220, 220, 220, 255), title.c_str());
     ImGui::Dummy(size);
     return;
@@ -40,15 +42,15 @@ void chart_render(int64_t kind, const List<int64_t>& values,
   }
   if (lo == hi) hi = lo + 1;
   const float range = static_cast<float>(hi - lo);
-  const ImVec2 inner_pos{pos.x + 6.0f, pos.y + 18.0f};
-  const ImVec2 inner_size{size.x - 12.0f, size.y - 24.0f};
+  const ImVec2 inner_pos{pos.x + 6.0f * k, pos.y + 18.0f * k};
+  const ImVec2 inner_size{size.x - 12.0f * k, size.y - 24.0f * k};
 
   switch (kind) {
     case 0: {
       if (vs.size() < 2) {
         float x = inner_pos.x + inner_size.x / 2;
         float y = inner_pos.y + inner_size.y / 2;
-        dl->AddCircleFilled({x, y}, 3.0f, IM_COL32(120, 220, 120, 255));
+        dl->AddCircleFilled({x, y}, 3.0f * k, IM_COL32(120, 220, 120, 255));
       } else {
         for (size_t i = 1; i < vs.size(); ++i) {
           float x0 = inner_pos.x +
@@ -60,7 +62,7 @@ void chart_render(int64_t kind, const List<int64_t>& values,
           float y1 = inner_pos.y +
                      inner_size.y * (1.0f - (vs[i] - lo) / range);
           dl->AddLine({x0, y0}, {x1, y1},
-                      IM_COL32(80, 200, 80, 255), 1.5f);
+                      IM_COL32(80, 200, 80, 255), 1.5f * k);
         }
       }
       break;
@@ -85,7 +87,7 @@ void chart_render(int64_t kind, const List<int64_t>& values,
       double angle = -3.14159265 / 2;
       ImVec2 c{inner_pos.x + inner_size.x / 2,
                inner_pos.y + inner_size.y / 2};
-      float r = std::min(inner_size.x, inner_size.y) / 2 - 4;
+      float r = std::min(inner_size.x, inner_size.y) / 2 - 4.0f * k;
       for (size_t i = 0; i < vs.size(); ++i) {
         if (vs[i] <= 0) continue;
         double a2 = angle + 2 * 3.14159265 *
@@ -116,7 +118,7 @@ void chart_render(int64_t kind, const List<int64_t>& values,
                   inner_size.x * static_cast<float>(i) / denom;
         float y = inner_pos.y +
                   inner_size.y * (1.0f - (vs[i] - lo) / range);
-        dl->AddCircleFilled({x, y}, 3.0f,
+        dl->AddCircleFilled({x, y}, 3.0f * k,
                             IM_COL32(220, 180, 60, 255));
       }
       break;
@@ -126,7 +128,7 @@ void chart_render(int64_t kind, const List<int64_t>& values,
   }
 
   if (!title.empty())
-    dl->AddText({pos.x + 6, pos.y + 2},
+    dl->AddText({pos.x + 6.0f * k, pos.y + 2.0f * k},
                 IM_COL32(220, 220, 220, 255), title.c_str());
   ImGui::Dummy(size);
 }

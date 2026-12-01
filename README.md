@@ -110,8 +110,11 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   the active cell on, moving the references of formulas copied in this
   window as a copy does, and puts a single value in the formula bar.
 * The View menu's Theme submenu switches between light, dark and two
-  high-contrast themes; the choice is kept per user in
-  `~/.config/rocqsheet/config`.
+  high-contrast themes.  Its Text Size submenu steps the text size,
+  sets the UI scale, which enlarges the text with every padding and
+  spacing, and turns on an accessibility mode that holds the text at
+  18 px or more and the scale at 125% or more.  These choices are kept
+  per user in `~/.config/rocqsheet/config`.
 * Ctrl+S saves the document; Ctrl+O reopens it from disk, asking
   first when there are unsaved changes.  A dirty workbook is written
   to `<file>.autosave` every 30 seconds and offered for recovery on
