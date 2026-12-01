@@ -105,6 +105,8 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls_m2 := cond_apply fd_clicked do_fill_down ls_m1 in
   fr_clicked <- imgui_menu_item "Fill Right" has_sel ;;
   let ls_m3 := cond_apply fr_clicked do_fill_right ls_m2 in
+  ff_clicked <- imgui_menu_item "Format Cells... (Ctrl+1)" has_sel ;;
+  (if ff_clicked then open_format_cells ls_m3 else Ret tt) ;;
   pf_clicked <- imgui_menu_item "Paint Format From Active Cell" has_sel ;;
   let ls_m4 := cond_apply pf_clicked do_paint_format ls_m3 in
   b_clicked <- imgui_menu_item "Bold (Ctrl+B)" has_sel ;;

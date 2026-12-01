@@ -54,14 +54,16 @@ Definition process_frame (ls : loop_state) : itree imguiE (bool * loop_state) :=
     ls3 <- render_tab_bar ls2 ;;
     ls4a <- render_grid ls3 ;;
     ls4b0 <- render_fill_drop ls4a ;;
-    ls4 <- render_filter_popup ls4b0 ;;
+    ls4c0 <- render_cell_context ls4b0 ;;
+    ls4 <- render_filter_popup ls4c0 ;;
     render_cell_tip ls4 ;;
     (* Selection summary + sheet aggregate at bottom. *)
     imgui_separator ;;
     render_status_bar ls4 ;;
     (* Per-frame modal pump, inside the main window so
        the popup ID scope is stable. *)
-    ls4b <- render_modals ls4 ;;
+    ls4m <- render_modals ls4 ;;
+    ls4b <- render_format_cells ls4m ;;
     imgui_end_window ;;
     (* Pin Charts to a bottom strip on first launch so it doesn't
        cover rows 1-22 of the grid; subsequent frames respect any

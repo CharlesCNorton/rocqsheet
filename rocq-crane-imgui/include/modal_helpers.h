@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -386,6 +387,92 @@ inline std::pair<bool, std::string> comment(const std::string& thread) {
     ImGui::EndPopup();
   }
   return {done, out};
+}
+
+// The Format Cells dialog's fields, set when it is armed.
+struct FormatFields {
+  bool bold = false;
+  bool border = false;
+  bool coloured = false;
+  float colour[3] = {0, 0, 0};
+  int align = 0;
+  int kind = 0;
+  int digits = 2;
+};
+inline FormatFields g_format;
+
+// Arm the Format Cells dialog with a format: bold, text colour
+// (0xRRGGBB, 0 for the theme's), border, alignment (0 left, 1 centre,
+// 2 right), number kind (0 general, 1 decimal, 2 currency, 3 percent,
+// 4 date) and decimal digits.
+inline void format_cells_open(bool bold, int64_t colour, bool border,
+                              int64_t align, int64_t kind, int64_t digits) {
+  g_format.bold = bold;
+  g_format.border = border;
+  g_format.coloured = colour != 0;
+  g_format.colour[0] = static_cast<float>((colour >> 16) & 0xFF) / 255.0f;
+  g_format.colour[1] = static_cast<float>((colour >> 8) & 0xFF) / 255.0f;
+  g_format.colour[2] = static_cast<float>(colour & 0xFF) / 255.0f;
+  g_format.align = static_cast<int>(std::clamp<int64_t>(align, 0, 2));
+  g_format.kind = static_cast<int>(std::clamp<int64_t>(kind, 0, 4));
+  g_format.digits = static_cast<int>(std::clamp<int64_t>(digits, 0, 10));
+  g_pending_open = "Format Cells";
+  g_pending_text.clear();
+}
+
+// The Format Cells dialog.  Returns (true, format) on the frame OK is
+// clicked or Enter is pressed, the format as [format_cells_open] takes
+// it; (false, _) otherwise.
+inline std::pair<bool, std::pair<bool, std::pair<int64_t, std::pair<bool,
+    std::pair<int64_t, std::pair<int64_t, int64_t>>>>>>
+format_cells() {
+  const char* id = "Format Cells";
+  bool done = false;
+  consume_pending(id);
+  FormatFields& f = g_format;
+  if (ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::Checkbox("Bold", &f.bold);
+    ImGui::SameLine();
+    ImGui::Checkbox("Border", &f.border);
+    ImGui::Checkbox("Text colour", &f.coloured);
+    if (f.coloured) {
+      ImGui::SameLine();
+      ImGui::ColorEdit3("##colour", f.colour, ImGuiColorEditFlags_NoInputs);
+    }
+    ImGui::TextUnformatted("Alignment:");
+    ImGui::SameLine();
+    ImGui::RadioButton("Left", &f.align, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Centre", &f.align, 1);
+    ImGui::SameLine();
+    ImGui::RadioButton("Right", &f.align, 2);
+    static const char* const kinds[] = {"General", "Decimal", "Currency",
+                                        "Percent", "Date"};
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
+    ImGui::Combo("Number", &f.kind, kinds, 5);
+    if (f.kind == 1) {
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
+      if (ImGui::InputInt("Digits", &f.digits)) f.digits = std::clamp(f.digits, 0, 10);
+    }
+    ImGui::Separator();
+    const bool enter = !ImGui::GetIO().WantTextInput &&
+                       ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+    if (button("OK", 120) || enter) {
+      done = true;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (button("Cancel", 120)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+  auto channel = [](float v) {
+    return static_cast<int64_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+  };
+  const int64_t colour =
+      f.coloured ? (channel(f.colour[0]) << 16) | (channel(f.colour[1]) << 8) |
+                       channel(f.colour[2])
+                 : 0;
+  return {done, {f.bold, {colour, {f.border, {f.align, {f.kind, f.digits}}}}}};
 }
 
 // A notice: the text the popup [id] was armed with and an OK button.

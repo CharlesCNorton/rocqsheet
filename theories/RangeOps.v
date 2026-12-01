@@ -14,6 +14,7 @@ From Crane Require Import Monads.ITree.
 From Rocqsheet Require Import Rocqsheet.
 From Rocqsheet Require Import ImGuiE.
 From Rocqsheet Require Import Formatting.
+From Rocqsheet Require Import NumberFormat.
 From Rocqsheet Require Import Shift.
 From Rocqsheet Require Import State.
 From Rocqsheet Require Import Csv.
@@ -509,6 +510,91 @@ Definition do_toggle_bold (ls : loop_state) : loop_state :=
          (set_rect_formats tl br (fun r => with_bold (lookup_format fm r) b) fm))
   | _, _ => ls
   end.
+
+(* ----- Format Cells --------------------------------------------------- *)
+(* The Format Cells dialog takes a format as numbers: the alignment
+   0 left, 1 centre, 2 right; the number format's kind 0 general, 1
+   decimal (with its digits), 2 currency, 3 percent, 4 date. *)
+
+Definition align_of_z (z : Z) : Align :=
+  if Z.eqb z 1%Z then AlignCenter else if Z.eqb z 2%Z then AlignRight else AlignLeft.
+
+Definition number_kind (n : NumberFormat) : Z :=
+  match n with
+  | NFInteger => 0%Z
+  | NFDecimal _ => 1%Z
+  | NFCurrency => 2%Z
+  | NFPercent => 3%Z
+  | NFDate => 4%Z
+  end.
+
+Definition number_digits (n : NumberFormat) : Z :=
+  match n with NFDecimal d => d | _ => 2%Z end.
+
+(* The number format of kind [k], with [d] digits, from 0 to 10, for a
+   decimal one. *)
+Definition number_format_of (k d : Z) : NumberFormat :=
+  if Z.eqb k 1%Z then NFDecimal (Z.max 0 (Z.min 10 d))
+  else if Z.eqb k 2%Z then NFCurrency
+  else if Z.eqb k 3%Z then NFPercent
+  else if Z.eqb k 4%Z then NFDate
+  else NFInteger.
+
+(* Every selected cell takes the format the dialog gives, as one undo
+   step. *)
+Definition do_format_cells (ls : loop_state) (bold : bool) (color : Z)
+    (border : bool) (align kind digits : Z) : loop_state :=
+  match selection_rect ls with
+  | Some (tl, br) =>
+    let f := mkFormat bold color border (align_of_z align) (number_format_of kind digits) in
+    commit_doc ls "format cells"
+      (doc_formats ls (set_rect_formats tl br (fun _ => f) (ls_formats ls)))
+  | None => ls
+  end.
+
+(* Open the Format Cells dialog holding the active cell's format. *)
+Definition open_format_cells (ls : loop_state) : itree imguiE unit :=
+  match ls_selected ls with
+  | Some r =>
+    let f := lookup_format (ls_formats ls) r in
+    format_cells_open (fmt_bold f) (fmt_color_rgb f) (fmt_border f)
+      (align_to_z (fmt_align f)) (number_kind (fmt_number f))
+      (number_digits (fmt_number f))
+  | None => Ret tt
+  end.
+
+(* [ls] with [r] selected, unless [r] is in the selection already. *)
+Definition select_unless_in (ls : loop_state) (r : CellRef) : loop_state :=
+  if in_selection ls r then ls else select_cell ls r.
+
+(* A right-click on a cell: outside the selection it selects the cell;
+   either way it opens the Format Cells dialog. *)
+Definition render_cell_context (ls : loop_state) : itree imguiE loop_state :=
+  cc <- cell_context ;;
+  let '(clicked, at_) := cc in
+  let '(c, r) := at_ in
+  if clicked then
+    let ls' := select_unless_in ls (mkRef c r) in
+    open_format_cells ls' ;;
+    Ret ls'
+  else Ret ls.
+
+(* The Format Cells dialog's answer applied to the selection. *)
+Definition render_format_cells (ls : loop_state) : itree imguiE loop_state :=
+  r <- format_cells ;;
+  let '(done, f) := r in
+  let '(bold, f1) := f in
+  let '(color, f2) := f1 in
+  let '(border, f3) := f2 in
+  let '(align, f4) := f3 in
+  let '(kind, digits) := f4 in
+  Ret (if done then do_format_cells ls bold color border align kind digits else ls).
+
+Theorem number_format_round_trip_smoke :
+  map (fun n => number_format_of (number_kind n) (number_digits n))
+      [NFInteger; NFDecimal 3%Z; NFCurrency; NFPercent; NFDate]
+  = [NFInteger; NFDecimal 3%Z; NFCurrency; NFPercent; NFDate].
+Proof. vm_compute. reflexivity. Qed.
 
 (* ----- Copy and paste ------------------------------------------------ *)
 

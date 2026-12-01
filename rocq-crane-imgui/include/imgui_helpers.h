@@ -431,12 +431,28 @@ inline void tooltip(const std::string& text) {
   ImGui::SetTooltip("%s", text.c_str());
 }
 
+// The grid cell right-clicked this frame, taken by [cell_context].
+inline bool g_context_set = false;
+inline int64_t g_context_c = 0;
+inline int64_t g_context_r = 0;
+
+inline std::pair<bool, std::pair<int64_t, int64_t>> cell_context() {
+  const bool set = g_context_set;
+  g_context_set = false;
+  return {set, {g_context_c, g_context_r}};
+}
+
 inline cell_event cell_interaction(int64_t c, int64_t r, bool clicked) {
   const ImGuiIO& io = ImGui::GetIO();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
     g_hover_set = true;
     g_hover_c = c;
     g_hover_r = r;
+  }
+  if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+    g_context_set = true;
+    g_context_c = c;
+    g_context_r = r;
   }
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) g_cell_drag = false;
   const bool dbl =

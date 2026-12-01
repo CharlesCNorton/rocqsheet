@@ -72,6 +72,11 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   Enter to commit and move down.  Arrows, Home / End, PageUp /
   PageDown and Tab move the selection while no text field has the
   keyboard; Ctrl+arrow jumps to the next filled cell.
+* Right-clicking a cell, Ctrl+1 or the Edit menu's Format Cells opens
+  the format of the active cell: bold, a border, a text colour, the
+  alignment and a number format (general, decimal with its digits,
+  currency, percent or date).  OK gives that format to every selected
+  cell, as one undo step.
 * Shift+click, a drag, or Shift with an arrow, PageUp / PageDown, Home
   or End selects a range from the active cell; Ctrl+Space,
   Shift+Space and Ctrl+Shift+Space select the column, the row and the

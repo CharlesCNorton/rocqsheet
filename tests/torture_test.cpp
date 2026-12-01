@@ -1959,6 +1959,55 @@ void test_financial() {
             "#ERR: no rate found for IRR(A1:A4,0.1)");
 }
 
+// Format Cells gives every selected cell the format chosen, as one
+// undo step; the dialog opens holding a format and gives it back on
+// Enter; a right-click on a grid cell is reported for the dialog.
+void test_format_cells() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{1, 1}, "2.5");
+  ls = State::select_rect(ls, S::CellRef{0, 0}, S::CellRef{1, 1});
+  auto done = RangeOps::do_format_cells(ls, true, 0xFF0000, true, 2, 1, 3);
+  const auto f = Formatting::lookup_format(done.ls_formats, S::CellRef{1, 1});
+  check("format cells/fields", f.fmt_bold && f.fmt_color_rgb == 0xFF0000 && f.fmt_border);
+  check("format cells/digits", Render::shown_at(done, 1, 1) == "2.500");
+  check("format cells/undo",
+        !Formatting::lookup_format(Edit::do_undo(done).ls_formats, S::CellRef{1, 1}).fmt_bold);
+
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  modal_helpers::format_cells_open(true, 0x00FF00, false, 1, 3, 2);
+  std::pair<bool, std::pair<bool, std::pair<int64_t, std::pair<bool,
+      std::pair<int64_t, std::pair<int64_t, int64_t>>>>>> got{};
+  for (int k = 0; k < 6; ++k) {
+    if (k == 3) io.AddKeyEvent(ImGuiKey_Enter, true);
+    if (k == 4) io.AddKeyEvent(ImGuiKey_Enter, false);
+    widget_frame([&] {
+      const auto r = modal_helpers::format_cells();
+      if (r.first) got = r;
+    });
+  }
+  check("format cells/dialog",
+        got.first && got.second.first && got.second.second.first == 0x00FF00 &&
+            !got.second.second.second.first &&
+            got.second.second.second.second.first == 1 &&
+            got.second.second.second.second.second.first == 3);
+  ImVec2 at{0, 0};
+  auto cells = [&] {
+    imgui_helpers::selectable_cell(6, 9, false, false, "x");
+    at = ImGui::GetItemRectMin();
+  };
+  widget_frame(cells);
+  io.AddMousePosEvent(at.x + 2.0f, at.y + 2.0f);
+  widget_frame(cells);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+  widget_frame(cells);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+  const auto ctx = imgui_helpers::cell_context();
+  check("format cells/right-click",
+        ctx.first && ctx.second.first == 6 && ctx.second.second == 9);
+  ImGui::DestroyContext();
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -2113,6 +2162,7 @@ int main() {
   test_autofill();
   test_utf8_text();
   test_financial();
+  test_format_cells();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

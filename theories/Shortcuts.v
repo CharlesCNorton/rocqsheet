@@ -281,6 +281,9 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
      typing in the formula bar. *)
   f3 <- shift_key_pressed "F3" ;;
   (if f3 then modal_open "Insert Function" else Ret tt) ;;
+  (* Ctrl+1 opens the Format Cells dialog on the selection. *)
+  one <- ctrl_key_pressed "1" ;;
+  (if one then open_format_cells ls else Ret tt) ;;
   (* Shift+F2 opens the Comment dialog on the active cell. *)
   f2 <- shift_key_pressed "F2" ;;
   (if andb f2 (match ls_selected ls with Some _ => true | None => false end)

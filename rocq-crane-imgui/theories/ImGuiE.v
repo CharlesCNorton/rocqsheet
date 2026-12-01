@@ -268,7 +268,19 @@ Inductive imguiE : Type -> Type :=
   | EFillHandle       : imguiE unit
   (* On the frame a fill drag ends over a grid cell: (true, (column,
      row)) of that cell; (false, _) otherwise. *)
-  | EFillDrop         : imguiE (bool * (int * int)).
+  | EFillDrop         : imguiE (bool * (int * int))
+  (* The grid cell right-clicked this frame: (true, (column, row)), or
+     (false, _). *)
+  | ECellContext      : imguiE (bool * (int * int))
+  (* Arm the Format Cells dialog with a format: bold, text colour
+     (0xRRGGBB, 0 for the theme's), border, alignment (0 left, 1
+     centre, 2 right), number kind (0 general, 1 decimal, 2 currency,
+     3 percent, 4 date) and decimal digits. *)
+  | EFormatCellsOpen  : bool -> Z -> bool -> Z -> Z -> Z -> imguiE unit
+  (* The Format Cells dialog: (true, format) on the frame OK is
+     clicked or Enter pressed, the format as [EFormatCellsOpen] takes
+     it; (false, _) otherwise. *)
+  | EFormatCells      : imguiE (bool * (bool * (Z * (bool * (Z * (Z * Z)))))).
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -460,6 +472,13 @@ Definition filter_popup (values hidden : PrimString.string)
   trigger (EFilterPopup values hidden).
 Definition fill_handle : itree imguiE unit := trigger EFillHandle.
 Definition fill_drop : itree imguiE (bool * (int * int)) := trigger EFillDrop.
+Definition cell_context : itree imguiE (bool * (int * int)) := trigger ECellContext.
+Definition format_cells_open (bold : bool) (color : Z) (border : bool)
+    (align kind digits : Z) : itree imguiE unit :=
+  trigger (EFormatCellsOpen bold color border align kind digits).
+Definition format_cells
+  : itree imguiE (bool * (bool * (Z * (bool * (Z * (Z * Z)))))) :=
+  trigger EFormatCells.
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -567,7 +586,10 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::filter_column()"
     "imgui_helpers::filter_popup(%a0, %a1)"
     "imgui_helpers::fill_handle()"
-    "imgui_helpers::fill_drop()" ]
+    "imgui_helpers::fill_drop()"
+    "imgui_helpers::cell_context()"
+    "modal_helpers::format_cells_open(%a0, %a1, %a2, %a3, %a4, %a5)"
+    "modal_helpers::format_cells()" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -762,3 +784,10 @@ Crane Extract Inlined Constant fill_handle =>
   "imgui_helpers::fill_handle()" From "imgui_helpers.h".
 Crane Extract Inlined Constant fill_drop =>
   "imgui_helpers::fill_drop()" From "imgui_helpers.h".
+Crane Extract Inlined Constant cell_context =>
+  "imgui_helpers::cell_context()" From "imgui_helpers.h".
+Crane Extract Inlined Constant format_cells_open =>
+  "modal_helpers::format_cells_open(%a0, %a1, %a2, %a3, %a4, %a5)"
+  From "modal_helpers.h".
+Crane Extract Inlined Constant format_cells =>
+  "modal_helpers::format_cells()" From "modal_helpers.h".
