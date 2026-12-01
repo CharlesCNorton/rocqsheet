@@ -97,7 +97,9 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   `CONCAT`, `LEN`, `SUBSTR`, `UPPER`, `LOWER`, `TRIM`, `FIND`,
   `REPLACE`, `DATE`, `WEEKDAY`, `EDATE`, `EOMONTH`, `DATEDIF`, `TODAY`,
   `NOW`, `RAND`, `RANDBETWEEN` and the `TO_INT` / `TO_FLOAT` /
-  `TO_STR` / `TO_BOOL` / `TO_DATE` conversions.  Cell refs are
+  `TO_STR` / `TO_BOOL` / `TO_DATE` conversions.  `LEN`, `SUBSTR`,
+  `FIND` and `REPLACE` count characters, the Unicode code points of
+  the UTF-8 text, so `LEN("é")` is 1.  Cell refs are
   `<column><1-based row>` with columns `A..IZ` over rows `1..200`.
 * Shift+F3, or the Edit menu's Insert Function, lists every function
   with its arguments, a description and an example, narrowed by a

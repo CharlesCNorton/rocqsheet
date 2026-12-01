@@ -28,4 +28,3 @@
 26. Add Sheet Protection / Cell Locking: a `CellFormat.fmt_locked : bool` plus a per-sheet "Protect Sheet" mode that refuses to commit to locked cells — currently every cell is editable.
 27. Add hyperlink cells: a `CHyperlink : PrimString.string -> PrimString.string -> Cell` constructor (display text, URL); Ctrl-click opens via the OS handler — currently URLs are inert text.
 28. Locale-aware number formatting: `format_z` / `format_float` consult `ls_locale` for thousands separator, decimal separator, currency symbol, percent symbol, and minus-sign convention — currently `format_z` always emits `1234.56` regardless of locale.
-29. Make string ops UTF-8 aware: `LEN` counts Unicode codepoints and `SUBSTR` cuts at codepoint boundaries (never mid-byte) — currently `PrimString` is byte-oriented and `LEN("é") = 2`.

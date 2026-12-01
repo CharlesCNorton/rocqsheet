@@ -55,7 +55,7 @@ Definition functions
     ("FADD", "a, b", "Sum of two floats", "FADD(1.5, 2.25)");
     ("FDIV", "a, b", "Quotient of two floats", "FDIV(1.0, 3.0)");
     ("FIND", "needle, text",
-     "1-based position of needle in text, an error when absent",
+     "1-based character position of needle in text, an error when absent",
      "FIND(A1, B1)");
     ("FMUL", "a, b", "Product of two floats", "FMUL(1.5, 2.0)");
     ("FSUB", "a, b", "Difference of two floats", "FSUB(2.5, 1.0)");
@@ -73,7 +73,7 @@ Definition functions
     ("INDEX", "range, row, column",
      "The cell at the 1-based row and column of range",
      "INDEX(A1:C9, 2, 3)");
-    ("LEN", "text", "Length of the text in bytes", "LEN(A1)");
+    ("LEN", "text", "Number of characters in the text", "LEN(A1)");
     ("LOWER", "text", "The text in lower case", "LOWER(A1)");
     ("MATCH", "x, range[, type]",
      "1-based position of x down the first column of range; type 1 takes the largest value not above x",
@@ -102,13 +102,13 @@ Definition functions
     ("RANK", "x, range", "Rank of x among the numbers of range, largest first",
      "RANK(A1, A1:A9)");
     ("REPLACE", "text, start, count, new",
-     "text with count bytes from the 1-based start replaced by new",
+     "text with count characters from the 1-based start replaced by new",
      "REPLACE(A1, 2, 3, B1)");
     ("STDEV", "range", "Sample standard deviation of range", "STDEV(A1:A9)");
     ("STDEVP", "range", "Population standard deviation of range",
      "STDEVP(A1:A9)");
     ("SUBSTR", "text, start, length",
-     "length bytes of text from the 0-based start",
+     "length characters of text from the 0-based start",
      "SUBSTR(A1, 1, 3)");
     ("SUM", "range", "Sum of the numbers in range", "SUM(A1:A9)");
     ("SUMIF", "range, condition, first",

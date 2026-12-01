@@ -1905,6 +1905,22 @@ void test_autofill() {
   ImGui::DestroyContext();
 }
 
+// LEN, SUBSTR, FIND and REPLACE count UTF-8 characters, and SUBSTR
+// never cuts a character in two.
+void test_utf8_text() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "h\xC3\xA9llo \xE2\x82\xAC");
+  auto value = [&](const std::string& f) {
+    auto l = Edit::commit_to(ls, S::CellRef{1, 0}, f);
+    return Render::shown_at(l, 1, 0);
+  };
+  check("utf8/len", value("=LEN(A1)") == "7");
+  check("utf8/substr", value("=SUBSTR(A1, 1, 4)") == "\xC3\xA9llo");
+  check("utf8/substr past a multibyte", value("=SUBSTR(A1, 6, 1)") == "\xE2\x82\xAC");
+  check("utf8/find", value("=FIND(\"l\", A1)") == "3");
+  check("utf8/replace", value("=REPLACE(A1, 2, 1, \"e\")") == "hello \xE2\x82\xAC");
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -2057,6 +2073,7 @@ int main() {
   test_comments();
   test_column_filters();
   test_autofill();
+  test_utf8_text();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

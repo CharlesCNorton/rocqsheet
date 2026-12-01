@@ -341,6 +341,110 @@ Definition str_replace (text : PrimString.string) (start count : Z)
         (PrimString.sub text tail_start
            (PrimInt63.sub total tail_start))).
 
+(* ----- UTF-8 characters ------------------------------------------- *)
+(* LEN, SUBSTR, FIND and REPLACE count characters as the Unicode code
+   points of the UTF-8 text: a byte from 0x80 to 0xBF continues the
+   character before it.  A byte is read through [land 255], which keeps
+   it from 0 to 255 whatever the sign of the extracted char. *)
+
+Definition byte_at (s : PrimString.string) (i : int) : int :=
+  PrimInt63.land (PrimString.get s i) 255.
+
+Definition continues (b : int) : bool :=
+  andb (PrimInt63.leb 128 b) (PrimInt63.ltb b 192).
+
+(* The characters in bytes [i] to [len] of [s], added to [acc]. *)
+Fixpoint cp_count_aux (s : PrimString.string) (len i : int) (acc : Z)
+    (fuel : nat) : Z :=
+  match fuel with
+  | O => acc
+  | S fuel' =>
+    if PrimInt63.leb len i then acc
+    else cp_count_aux s len (PrimInt63.add i 1)
+           (if continues (byte_at s i) then acc else Z.add acc 1%Z) fuel'
+  end.
+
+Definition cp_length (s : PrimString.string) : Z :=
+  cp_count_aux s (PrimString.length s) 0 0%Z STR_FUEL.
+
+(* The first byte from [i] on that does not continue a character. *)
+Fixpoint skip_continuing (s : PrimString.string) (len i : int) (fuel : nat)
+  : int :=
+  match fuel with
+  | O => i
+  | S fuel' =>
+    if PrimInt63.leb len i then i
+    else if continues (byte_at s i) then skip_continuing s len (PrimInt63.add i 1) fuel'
+    else i
+  end.
+
+(* The byte where character [k] after the one at byte [i] begins; the
+   length of [s] past its last character. *)
+Fixpoint cp_offset_aux (s : PrimString.string) (len i : int) (k : Z)
+    (fuel : nat) : int :=
+  match fuel with
+  | O => i
+  | S fuel' =>
+    if PrimInt63.leb len i then len
+    else if Z.leb k 0%Z then i
+    else cp_offset_aux s len (skip_continuing s len (PrimInt63.add i 1) STR_FUEL)
+           (Z.sub k 1%Z) fuel'
+  end.
+
+(* The byte where character [k] (0-based) of [s] begins. *)
+Definition cp_offset (s : PrimString.string) (k : Z) : int :=
+  cp_offset_aux s (PrimString.length s) 0 k STR_FUEL.
+
+(* SUBSTR: [count] characters of [s] from character [start] (0-based);
+   nothing for a negative start, the rest of [s] for a negative
+   count. *)
+Definition cp_sub (s : PrimString.string) (start count : Z) : PrimString.string :=
+  if Z.ltb start 0%Z then ""%pstring
+  else
+    let a := cp_offset s start in
+    let b := if Z.ltb count 0%Z then PrimString.length s
+             else cp_offset s (Z.add start count) in
+    PrimString.sub s a (PrimInt63.sub b a).
+
+(* FIND: the 1-based character position of the first [needle] in
+   [hay]; 0 when absent. *)
+Definition cp_find (needle hay : PrimString.string) : Z :=
+  let p := str_find needle hay in
+  if Z.eqb p 0%Z then 0%Z
+  else Z.add (cp_count_aux hay (Uint63.of_Z (Z.sub p 1%Z)) 0 0%Z STR_FUEL) 1%Z.
+
+(* REPLACE: [rep] over [count] characters of [text] from character
+   [start] (1-based). *)
+Definition cp_replace (text : PrimString.string) (start count : Z)
+    (rep : PrimString.string) : PrimString.string :=
+  if orb (Z.ltb start 1%Z) (Z.ltb count 0%Z) then text
+  else
+    let a := cp_offset text (Z.sub start 1%Z) in
+    let b := cp_offset text (Z.add (Z.sub start 1%Z) count) in
+    PrimString.cat (PrimString.sub text 0 a)
+      (PrimString.cat rep
+        (PrimString.sub text b (PrimInt63.sub (PrimString.length text) b))).
+
+(* "é", the two bytes 0xC3 0xA9. *)
+Definition e_acute : PrimString.string :=
+  PrimString.cat (PrimString.make 1 195) (PrimString.make 1 169).
+
+Theorem cp_length_smoke :
+  (cp_length e_acute, cp_length (PrimString.cat "a"%pstring e_acute))
+  = (1%Z, 2%Z).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem cp_sub_smoke :
+  cp_sub (PrimString.cat e_acute "bc"%pstring) 1 2 = "bc"%pstring
+  /\ cp_sub (PrimString.cat e_acute "bc"%pstring) 0 1 = e_acute.
+Proof. vm_compute. split; reflexivity. Qed.
+
+Theorem cp_find_replace_smoke :
+  cp_find "c"%pstring (PrimString.cat e_acute "bc"%pstring) = 3%Z
+  /\ cp_replace (PrimString.cat e_acute "bc"%pstring) 2 1 "X"%pstring
+     = PrimString.cat e_acute "Xc"%pstring.
+Proof. vm_compute. split; reflexivity. Qed.
+
 Theorem str_upper_smoke : str_upper "aB3z"%pstring = "AB3Z"%pstring.
 Proof. vm_compute. reflexivity. Qed.
 
@@ -1664,7 +1768,7 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
     | EFind n h =>
       combine_bins
         (fun sn sh =>
-          let p := str_find sn sh in
+          let p := cp_find sn sh in
           if Z.eqb p 0%Z then EErr else EVal p)
         (eval_expr fuel' visited s n) (eval_expr fuel' visited s h)
     | EReplaceS t st ct rp =>
@@ -1681,7 +1785,7 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
       | _, _, EErr, _ => EErr
       | _, _, _, EErr => EErr
       | EValS tv, EVal sv, EVal cv, EValS rv =>
-          EValS (str_replace tv sv cv rv)
+          EValS (cp_replace tv sv cv rv)
       | _, _, _, _ => EErr
       end
     (* Materialize the range, combine over the list. *)
@@ -2077,7 +2181,7 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | ELen a =>
       match eval_expr fuel' visited s a with
-      | EValS sv => EVal (Uint63.to_Z (PrimString.length sv))
+      | EValS sv => EVal (cp_length sv)
       | EErr     => EErr
       | EFuel    => EFuel
       | _        => EErr
@@ -2093,7 +2197,7 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
       | _, EErr, _ => EErr
       | _, _, EErr => EErr
       | EValS sv, EVal startv, EVal lenv =>
-          EValS (PrimString.sub sv (Uint63.of_Z startv) (Uint63.of_Z lenv))
+          EValS (cp_sub sv startv lenv)
       | _, _, _ => EErr
       end
     | EBool b => EValB b
@@ -3022,7 +3126,7 @@ Proof. reflexivity. Qed.
 
 Theorem eval_len_lit : forall fuel visited s sv,
   eval_expr (S (S fuel)) visited s (ELen (EStr sv))
-  = EVal (Uint63.to_Z (PrimString.length sv)).
+  = EVal (cp_length sv).
 Proof. reflexivity. Qed.
 
 (* Len (concat a b) = len a + len b, smoke. *)
