@@ -23,5 +23,4 @@
 21. Build a Conditional Formatting editor: a list of rules per sheet ("when value > X, set color Y"), evaluated at render time and rendered through the existing format pipeline — currently formats are unconditional per cell.
 22. Promote row heights to runtime: an `ls_row_heights` field analogous to column widths plus drag-resize of row dividers in the row-number column — currently every row is hardcoded at the ImGui default.
 23. Build a Trace Dependents / Precedents overlay: with a cell selected, "Trace Precedents" draws colored arrows from every input cell, "Trace Dependents" from every output cell — currently the dependency structure is invisible.
-24. Add Sheet Protection / Cell Locking: a `CellFormat.fmt_locked : bool` plus a per-sheet "Protect Sheet" mode that refuses to commit to locked cells — currently every cell is editable.
-25. Locale-aware number formatting: `format_z` / `format_float` consult `ls_locale` for thousands separator, decimal separator, currency symbol, percent symbol, and minus-sign convention — currently `format_z` always emits `1234.56` regardless of locale.
+24. Locale-aware number formatting: `format_z` / `format_float` consult `ls_locale` for thousands separator, decimal separator, currency symbol, percent symbol, and minus-sign convention — currently `format_z` always emits `1234.56` regardless of locale.

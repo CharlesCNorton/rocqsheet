@@ -77,6 +77,14 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   alignment and a number format (general, decimal with its digits,
   currency, percent or date).  OK gives that format to every selected
   cell, as one undo step.
+* The Data menu's Protect Sheet protects the active sheet.  Its locked
+  cells, which are all cells but those the Data menu's Unlock Cells
+  has unlocked, refuse new contents, and its formats, merges, rows,
+  columns, sorting, charts, comments, validation rules and column
+  widths stay as they are; a refused edit says why in a notice, and
+  the status bar marks the sheet.  Unprotect Sheet lifts it.  Changing
+  a sheet's protection clears its undo history, and protection and
+  unlocked cells are saved with the workbook.
 * Shift+click, a drag, or Shift with an arrow, PageUp / PageDown, Home
   or End selects a range from the active cell; Ctrl+Space,
   Shift+Space and Ctrl+Shift+Space select the column, the row and the

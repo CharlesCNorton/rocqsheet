@@ -114,7 +114,7 @@ Crane Extraction "rocqsheet" rocqsheet_run smoke eval_cell
   Render.agg_cell_step Render.empty_agg
   Csv.csv_step Csv.csv_import
   Shift.ge_cell_at Shift.adjust_refs
-  SaveLoad.load_line
+  SaveLoad.load_line State.index_kept
   (* The binary's entry points around [process_frame]. *)
   SaveLoad.load_text SaveLoad.startup_check SaveLoad.request_open
   Render.status_bar_text Csv.to_csv.
@@ -135,12 +135,14 @@ Inductive pure_edit_step : loop_state -> loop_state -> Prop :=
 
 Theorem do_clear_state :
   forall ls,
+    sheet_protected ls = false ->
     ls_sheet (do_clear ls) = new_sheet
     /\ ls_edit_buf (do_clear ls) = nil
     /\ ls_parse_errs (do_clear ls) = nil
     /\ ls_dirty (do_clear ls) = true.
 Proof.
-  intros. unfold do_clear, commit_doc, restore, doc_cells. cbn.
+  intros ls Hp. unfold do_clear, commit_doc. rewrite Hp.
+  unfold record_doc, restore, doc_cells. cbn.
   repeat split.
 Qed.
 

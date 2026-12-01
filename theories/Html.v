@@ -70,7 +70,7 @@ Theorem cell_style_default : cell_style default_format = "".
 Proof. vm_compute. reflexivity. Qed.
 
 Theorem cell_style_smoke :
-  cell_style (mkFormat true 16711680%Z false AlignRight NFInteger)
+  cell_style (mkFormat true 16711680%Z false AlignRight NFInteger true)
   = "font-weight:bold;color:#ff0000;text-align:right;".
 Proof. vm_compute. reflexivity. Qed.
 

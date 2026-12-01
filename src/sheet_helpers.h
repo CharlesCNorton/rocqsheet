@@ -76,6 +76,15 @@ inline bool all_empty(const persistent_array<Cell>& s, int64_t n) {
   return true;
 }
 
+// [locked_kept]: whether ok(i) holds for every index below [n].
+template <typename F>
+inline bool all_indices(int64_t n, F ok) {
+  for (int64_t i = 0; i < n; ++i) {
+    if (!ok(i)) return false;
+  }
+  return true;
+}
+
 }  // namespace sheet_helpers
 
 #endif  // INCLUDED_SHEET_HELPERS

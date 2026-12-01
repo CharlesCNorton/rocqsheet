@@ -257,6 +257,9 @@ Definition do_goal_seek (ls : loop_state)
     | CForm _, CForm _ =>
       (ls, "The cell to change must hold a value, not a formula.")
     | CForm _, _ =>
+      if cell_refuses ls v
+      then (ls, "The cell to change is locked, and the sheet is protected.")
+      else
       match seek_cell (ls_sheet ls) t v goal with
       | Some c =>
         let ls' := commit_doc ls "goal seek" (commit_entry ls v "" (Some c)) in

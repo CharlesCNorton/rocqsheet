@@ -741,6 +741,14 @@ Record loop_state : Type := mkLoop {
   (* The document file: where Save writes, and the base of the
      autosave path. *)
   ls_path : PrimString.string;
+  (* The protected sheets, by index.  On a protected sheet only the
+     cells whose format is unlocked take new contents, and formats,
+     merges, rows, columns, charts, comments, validation rules and
+     column widths stay as they are.  Saved with the workbook. *)
+  ls_protected : list int;
+  (* What the last refused action has to tell the user, shown once in
+     a notice; empty when there is nothing. *)
+  ls_notice : PrimString.string;
   (* Revision of the active sheet's cells, advanced whenever they
      change or another sheet becomes active; caches of values computed
      from the sheet key on it. *)
@@ -799,17 +807,17 @@ Definition sheet_name_at (ls : loop_state) (idx : int) : PrimString.string :=
 
 Definition demo_formats : FormatMap :=
   [ (ref_at 2 0, mkFormat true 16711680%Z (* 0xFF0000 red *)
-                          false AlignRight NFCurrency)
-  ; (ref_at 3 0, mkFormat true 16711680%Z false AlignRight (NFDecimal 2%Z))
+                          false AlignRight NFCurrency true)
+  ; (ref_at 3 0, mkFormat true 16711680%Z false AlignRight (NFDecimal 2%Z) true)
   ; (ref_at 2 2, mkFormat false 32768%Z   (* 0x008000 green *)
-                          true  AlignRight NFInteger)
+                          true  AlignRight NFInteger true)
   ; (ref_at 3 2, mkFormat true 255%Z      (* 0x0000FF blue *)
-                          true  AlignCenter NFPercent)
+                          true  AlignCenter NFPercent true)
   ; (ref_at 2 4, mkFormat false 8388736%Z (* 0x800080 purple *)
-                          false AlignRight NFInteger)
+                          false AlignRight NFInteger true)
   (* The EDATE result on the date demo row renders as a calendar
      date rather than a bare epoch-day integer. *)
-  ; (ref_at 1 33, mkFormat false 0%Z false AlignRight NFDate) ].
+  ; (ref_at 1 33, mkFormat false 0%Z false AlignRight NFDate true) ].
 
 Definition sales_sheet : Sheet :=
   let s := new_sheet in
@@ -864,6 +872,8 @@ Definition initial_loop_state : loop_state :=
      ls_sel_extent := None;
      ls_dirty := false;
      ls_path := default_doc_path;
+     ls_protected := nil;
+     ls_notice := "";
      ls_rev := 0%Z |}.
 
 (* ----- Edit-buffer / parse-error helpers -------------------- *)
@@ -1029,6 +1039,8 @@ Definition select_cell (ls : loop_state) (r : CellRef) : loop_state :=
      ls_sel_extent := None;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
 (* ----- Range selection --------------------------------------------- *)
@@ -1096,6 +1108,8 @@ Definition with_extent (ls : loop_state) (e : option CellRef) : loop_state :=
      ls_sel_extent := e;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
 (* The selection grown or shrunk to reach [r]: the active cell stays
@@ -1206,6 +1220,8 @@ Definition do_rename_sheet (ls : loop_state) (name : PrimString.string)
        ls_sel_extent := ls_sel_extent ls;
        ls_dirty := true;
        ls_path := ls_path ls;
+       ls_protected := ls_protected ls;
+       ls_notice := ls_notice ls;
        ls_rev := ls_rev ls |}.
 
 (* Dirty-flag writer used by save (false), autosave recovery (true),
@@ -1237,6 +1253,8 @@ Definition set_dirty (ls : loop_state) (d : bool) : loop_state :=
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := d;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
 (* Point the workbook at a new document file. *)
@@ -1267,6 +1285,8 @@ Definition set_path (ls : loop_state) (p : PrimString.string) : loop_state :=
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := p;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
 Definition update_fbar (ls : loop_state) (s : PrimString.string) : loop_state :=
@@ -1296,6 +1316,8 @@ Definition update_fbar (ls : loop_state) (s : PrimString.string) : loop_state :=
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
 (* [ls] with the column filters replaced. *)
@@ -1326,4 +1348,138 @@ Definition set_filters (ls : loop_state) (fs : ColumnFilters) : loop_state :=
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
+
+(* ----- Sheet protection ------------------------------------------- *)
+
+Fixpoint mem_int (xs : list int) (k : int) : bool :=
+  match xs with
+  | nil => false
+  | x :: rest => if PrimInt63.eqb x k then true else mem_int rest k
+  end.
+
+Fixpoint remove_int (xs : list int) (k : int) : list int :=
+  match xs with
+  | nil => nil
+  | x :: rest => if PrimInt63.eqb x k then remove_int rest k else x :: remove_int rest k
+  end.
+
+(* Whether the active sheet is protected. *)
+Definition sheet_protected (ls : loop_state) : bool :=
+  mem_int (ls_protected ls) (ls_active ls).
+
+(* Whether cell [r] refuses new contents: its sheet is protected and
+   its format locked. *)
+Definition cell_refuses (ls : loop_state) (r : CellRef) : bool :=
+  andb (sheet_protected ls) (fmt_locked (lookup_format (ls_formats ls) r)).
+
+(* [ls] with the protected sheets [ps] and its undo history cleared,
+   so undo does not reach across a change of protection. *)
+Definition with_protected (ls : loop_state) (ps : list int) : loop_state :=
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := nil;
+     ls_redo := nil;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
+     ls_sel_extent := ls_sel_extent ls;
+     ls_dirty := true;
+     ls_path := ls_path ls;
+     ls_protected := ps;
+     ls_notice := ls_notice ls;
+     ls_rev := ls_rev ls |}.
+
+(* [ls] with the notice [n] for the user. *)
+Definition with_notice (ls : loop_state) (n : PrimString.string) : loop_state :=
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
+     ls_sel_extent := ls_sel_extent ls;
+     ls_dirty := ls_dirty ls;
+     ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := n;
+     ls_rev := ls_rev ls |}.
+
+(* Protect the active sheet, or lift its protection. *)
+Definition do_toggle_protect (ls : loop_state) : loop_state :=
+  let k := ls_active ls in
+  with_protected ls
+    (if mem_int (ls_protected ls) k then remove_int (ls_protected ls) k
+     else k :: ls_protected ls).
+
+(* Whether cell [i] of [s'] reads as in [s], or is unlocked under
+   [fm].  Cells are compared by their source text. *)
+Definition index_kept (fm : FormatMap) (s s' : Sheet) (i : int) : bool :=
+  if str_eqb (show_cell (PrimArray.get s i)) (show_cell (PrimArray.get s' i))
+  then true
+  else
+    negb (fmt_locked (lookup_format fm
+                        (mkRef (PrimInt63.mod i NUM_COLS)
+                               (PrimInt63.div i NUM_COLS)))).
+
+Fixpoint locked_kept_aux (fm : FormatMap) (s s' : Sheet) (i : int)
+    (fuel : nat) : bool :=
+  match fuel with
+  | O => true
+  | S fuel' =>
+    if PrimInt63.leb GRID_SIZE i then true
+    else if index_kept fm s s' i
+    then locked_kept_aux fm s s' (PrimInt63.add i 1) fuel'
+    else false
+  end.
+
+(* Whether [s'] leaves every locked cell of [s] as it was.  The
+   extraction scans the grid in a loop. *)
+Definition locked_kept (fm : FormatMap) (s s' : Sheet) : bool :=
+  locked_kept_aux fm s s' 0 60000.
+
+Crane Extract Inlined Constant locked_kept =>
+  "::sheet_helpers::all_indices(::Rocqsheet::GRID_SIZE, [&](int64_t _i) { return ::State::index_kept(%a0, %a1, %a2, _i); })"
+  From "sheet_helpers.h".
+
+(* The notices of refused edits. *)
+Definition locked_notice : PrimString.string :=
+  "This sheet is protected, and the edit would change a locked cell. Unlock the cells before protecting the sheet, or unprotect it from the Data menu.".
+
+Definition protected_notice : PrimString.string :=
+  "This sheet is protected: its formats, merges, rows, columns, charts, comments, validation rules and column widths stay as they are. Unprotect it from the Data menu first.".

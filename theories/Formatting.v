@@ -20,21 +20,30 @@ Record CellFormat : Type := mkFormat
   ; fmt_color_rgb : Z       (* Packed 0xRRGGBB *)
   ; fmt_border    : bool
   ; fmt_align     : Align
-  ; fmt_number    : NumberFormat }.
+  ; fmt_number    : NumberFormat
+  (* Whether the cell refuses new contents while its sheet is
+     protected.  Cells are locked unless unlocked. *)
+  ; fmt_locked    : bool }.
 
 Definition default_format : CellFormat :=
-  mkFormat false 0%Z false AlignLeft NFInteger.
+  mkFormat false 0%Z false AlignLeft NFInteger true.
 
 (* Whether [f] is the default format, which needs no entry. *)
 Definition format_is_default (f : CellFormat) : bool :=
   andb (andb (negb (fmt_bold f)) (Z.eqb (fmt_color_rgb f) 0%Z))
-       (andb (negb (fmt_border f))
+       (andb (andb (negb (fmt_border f)) (fmt_locked f))
              (andb (match fmt_align f with AlignLeft => true | _ => false end)
                    (match fmt_number f with NFInteger => true | _ => false end))).
 
 (* [f] with bold set to [b]. *)
 Definition with_bold (f : CellFormat) (b : bool) : CellFormat :=
-  mkFormat b (fmt_color_rgb f) (fmt_border f) (fmt_align f) (fmt_number f).
+  mkFormat b (fmt_color_rgb f) (fmt_border f) (fmt_align f) (fmt_number f)
+    (fmt_locked f).
+
+(* [f] locked when [l], unlocked otherwise. *)
+Definition with_locked (f : CellFormat) (l : bool) : CellFormat :=
+  mkFormat (fmt_bold f) (fmt_color_rgb f) (fmt_border f) (fmt_align f)
+    (fmt_number f) l.
 
 Definition FormatMap : Type := list (CellRef * CellFormat).
 

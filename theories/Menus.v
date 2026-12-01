@@ -170,7 +170,17 @@ Definition data_menu (ls : loop_state) : itree imguiE loop_state :=
            | None => ""
            end)
    else Ret tt) ;;
-  Ret ls3.
+  (* Sheet protection: the selection locked or unlocked while the sheet
+     is unprotected, and the active sheet protected or not. *)
+  imgui_separator ;;
+  let prot := sheet_protected ls3 in
+  lk_clicked <- imgui_menu_item "Lock Cells" (andb has_sel (negb prot)) ;;
+  let ls4 := cond_apply lk_clicked (do_set_locked true) ls3 in
+  ul_clicked <- imgui_menu_item "Unlock Cells" (andb has_sel (negb prot)) ;;
+  let ls5 := cond_apply ul_clicked (do_set_locked false) ls4 in
+  pr_clicked <- imgui_menu_item
+                  (if prot then "Unprotect Sheet" else "Protect Sheet") true ;;
+  Ret (cond_apply pr_clicked do_toggle_protect ls5).
 
 (* One entry of a preference menu: ticked when [cur], the value in
    effect, is [v]; choosing it sets the preference [key] to [v]. *)

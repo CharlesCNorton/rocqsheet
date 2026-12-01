@@ -228,7 +228,7 @@ Definition do_drag_col_width (ls : loop_state) (c : int) (px : Z)
     | None => default_col_width
     end in
   if Z.eqb w cur then ls
-  else commit_doc ls "set column width"
+  else commit_meta ls "set column width"
          (doc_widths ls (put_col_width (ls_col_widths ls) c w)).
 
 (* The workbook after the grid's frame: the column drag it reports,
@@ -692,8 +692,13 @@ Definition selection_text (ls : loop_state) : PrimString.string :=
   | _, _ => ""
   end.
 
+(* The status bar's mark of a protected sheet, then the selection. *)
+Definition status_lead (ls : loop_state) : PrimString.string :=
+  PrimString.cat (if sheet_protected ls then "Protected    " else "")
+    (selection_text ls).
+
 Definition status_bar_text (ls : loop_state) : PrimString.string :=
-  PrimString.cat (selection_text ls) (aggregate_text (ls_sheet ls)).
+  PrimString.cat (status_lead ls) (aggregate_text (ls_sheet ls)).
 
 (* [status_bar_text], with the aggregate taken from the cache when it
    holds the current revision.  Each branch draws the text itself: the
@@ -702,11 +707,11 @@ Definition status_bar_text (ls : loop_state) : PrimString.string :=
 Definition render_status_bar (ls : loop_state) : itree imguiE unit :=
   hit <- status_lookup (ls_rev ls) ;;
   let '(found, cached) := hit in
-  if found then imgui_text (PrimString.cat (selection_text ls) cached)
+  if found then imgui_text (PrimString.cat (status_lead ls) cached)
   else
     let t := aggregate_text (ls_sheet ls) in
     status_store (ls_rev ls) t ;;
-    imgui_text (PrimString.cat (selection_text ls) t).
+    imgui_text (PrimString.cat (status_lead ls) t).
 
 (* ----- PDF export and print preview ------------------------- *)
 (* The used rectangle of the active sheet on pages of the chosen

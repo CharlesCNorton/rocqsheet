@@ -212,6 +212,8 @@ Definition set_view (ls : loop_state) (show : bool) (zoom : Z) (auto : bool)
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
 (* Toggle Show Formulas render mode. *)

@@ -226,7 +226,7 @@ Definition save_align_token (a : Align) : PrimString.string :=
 Definition save_bool_token (b : bool) : PrimString.string :=
   if b then "1" else "0".
 
-(* F=col,row,bold,color,border,align,nf *)
+(* F=col,row,bold,color,border,align,nf,locked *)
 Definition save_format_line (e : CellRef * CellFormat) : PrimString.string :=
   let f := snd e in
   PrimString.cat "F=" (
@@ -240,7 +240,19 @@ Definition save_format_line (e : CellRef * CellFormat) : PrimString.string :=
   PrimString.cat comma (
   PrimString.cat (save_align_token (fmt_align f)) (
   PrimString.cat comma (
-  PrimString.cat (save_nf_token (fmt_number f)) newline_str))))))))))).
+  PrimString.cat (save_nf_token (fmt_number f)) (
+  PrimString.cat comma (
+  PrimString.cat (save_bool_token (fmt_locked f)) newline_str))))))))))))).
+
+(* P=<idx>: one per protected sheet. *)
+Fixpoint save_protect_lines (ps : list int) : PrimString.string :=
+  match ps with
+  | nil => ""
+  | k :: rest =>
+    PrimString.cat "P="
+      (PrimString.cat (string_of_z (Uint63.to_Z k))
+        (PrimString.cat newline_str (save_protect_lines rest)))
+  end.
 
 Fixpoint save_all_formats_aux (fm : FormatMap) (acc : PrimString.string)
   : PrimString.string :=
@@ -419,12 +431,13 @@ Definition build_save_string (ls : loop_state) : PrimString.string :=
   PrimString.cat (save_freeze_line ls) (
   PrimString.cat (save_all_validation_aux (ls_validation ls) "") (
   PrimString.cat (save_all_formats_aux (ls_formats ls) "") (
+  PrimString.cat (save_protect_lines (ls_protected ls)) (
   PrimString.cat (save_all_merges_aux (ls_merges ls)) (
   PrimString.cat (save_all_charts_aux (ls_charts ls)) (
   PrimString.cat (save_all_comments (ls_comments ls)) (
   PrimString.cat (save_other_sheets_aux ls 0 16 "") (
   PrimString.cat (save_sheet_block ls (ls_active ls) (ls_sheet ls))
-                 (save_all_overlay_aux (ls_edit_buf ls) ""))))))))))))))).
+                 (save_all_overlay_aux (ls_edit_buf ls) "")))))))))))))))).
 
 (* ----- Load -------------------------------------------------------- *)
 
@@ -608,6 +621,8 @@ Definition with_seed (ls : loop_state) (seed : Z) : loop_state :=
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
 (* [txt] as the pending input of cell [r]. *)
@@ -618,7 +633,19 @@ Definition put_overlay (ls : loop_state) (r : CellRef) (txt : PrimString.string)
        (add_ref (ls_parse_errs ls) r))
     (ls_undo ls) (ls_redo ls).
 
-(* F=col,row,bold,color,border,align,nf *)
+(* The locked field of an F= line, after the comma that follows the
+   number format at [p]: locked unless it reads 0, and locked when a
+   line from before the field has none. *)
+Definition format_locked_field (ln : PrimString.string) (len p : int)
+    (fuel : nat) : bool :=
+  match find_byte fuel ln len p 44 with
+  | Some k =>
+    negb (andb (PrimInt63.ltb (PrimInt63.add k 1) len)
+               (PrimInt63.eqb (char_to_int (PrimString.get ln (PrimInt63.add k 1))) 48))
+  | None => true
+  end.
+
+(* F=col,row,bold,color,border,align,nf[,locked] *)
 Definition load_format_line (ls : loop_state) (ln : PrimString.string)
   : loop_state :=
   let len := PrimString.length ln in
@@ -651,7 +678,8 @@ Definition load_format_line (ls : loop_state) (ln : PrimString.string)
         else if Z.eqb align_z 1%Z then AlignCenter
         else AlignRight in
       let f := mkFormat (negb (Z.eqb bold_z 0%Z)) color_z
-                        (negb (Z.eqb border_z 0%Z)) align nf in
+                        (negb (Z.eqb border_z 0%Z)) align nf
+                        (format_locked_field ln len p6 fuel) in
       with_tables ls (put_format (ls_formats ls) (ref_of_z col_z row_z) f)
         (ls_charts ls) (ls_merges ls) (ls_validation ls) (ls_col_widths ls)
   end end end end end end end.
@@ -890,6 +918,19 @@ Definition load_name_line (ls : loop_state) (ln : PrimString.string)
   : loop_state :=
   do_rename_sheet ls (PrimString.sub ln 2 (PrimInt63.sub (PrimString.length ln) 2)).
 
+(* P=<idx>: sheet idx is protected. *)
+Definition load_protect_line (ls : loop_state) (ln : PrimString.string)
+  : loop_state :=
+  let len := PrimString.length ln in
+  match parse_uint_aux (S (nat_of_int len)) ln len 2 0%Z false with
+  | Some (idx, _) =>
+    let k := Uint63.of_Z idx in
+    if andb (Z.ltb idx 16) (negb (mem_int (ls_protected ls) k))
+    then with_protected ls (k :: ls_protected ls)
+    else ls
+  | None => ls
+  end.
+
 (* A directive line other than V=, by its first character. *)
 Definition load_directive (ls : loop_state) (c : int) (ln : PrimString.string)
   : loop_state :=
@@ -907,6 +948,7 @@ Definition load_directive (ls : loop_state) (c : int) (ln : PrimString.string)
   else if PrimInt63.eqb c 85 then load_chart_text_line ls ln 1
   else if PrimInt63.eqb c 89 then load_chart_text_line ls ln 2
   else if PrimInt63.eqb c 75 then load_comment_line ls ln
+  else if PrimInt63.eqb c 80 then load_protect_line ls ln
   else ls.
 
 (* A cell line "col,row,text".  Text that makes a cell is written to
@@ -1023,6 +1065,8 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
        ls_sel_extent := None;
        ls_dirty := false;
        ls_path := path;
+       ls_protected := nil;
+       ls_notice := "";
        ls_rev := ls_rev ls |} in
   let l := ld_ls (load_run (mkLoad 1%Z false fresh) content) in
   {| ls_sheet := ls_sheet l;
@@ -1051,6 +1095,8 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
      ls_sel_extent := None;
      ls_dirty := false;
      ls_path := path;
+     ls_protected := ls_protected l;
+     ls_notice := "";
      ls_rev := Z.add (ls_rev ls) 1 |}.
 
 Theorem load_text_is_clean : forall ls content path,
@@ -1251,10 +1297,21 @@ Definition active_thread_text (ls : loop_state) : PrimString.string :=
   | None => ""
   end.
 
+(* The notice a refused action left, opened once, and the notice
+   window itself. *)
+Definition show_notice (n : PrimString.string) : itree imguiE unit :=
+  (if PrimInt63.eqb (PrimString.length n) 0 then Ret tt
+   else modal_open_with "Notice" n) ;;
+  modal_notice "Notice".
+
+Definition clear_notice (ls : loop_state) : loop_state := with_notice ls "".
+
 (* Per-frame modal pump.  Renders every registered modal; the active
    one (armed through [modal_open]) draws and reports the user's
    answer on its commit frame. *)
-Definition render_modals (ls : loop_state) : itree imguiE loop_state :=
+Definition render_modals (ls_in : loop_state) : itree imguiE loop_state :=
+  show_notice (ls_notice ls_in) ;;
+  let ls := clear_notice ls_in in
   res <- modal_find_replace ;;
   let '(done, ft) := res in
   let '(ftxt, ttxt) := ft in

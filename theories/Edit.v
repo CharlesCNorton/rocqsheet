@@ -67,13 +67,33 @@ Definition restore (ls : loop_state) (d : undo_entry)
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := Z.add (ls_rev ls) 1 |}.
 
 (* Record an edit: the state before it goes on the undo stack under
    [desc], the redo stack empties, and the document becomes [d]. *)
-Definition commit_doc (ls : loop_state) (desc : PrimString.string)
+Definition record_doc (ls : loop_state) (desc : PrimString.string)
     (d : undo_entry) : loop_state :=
   restore ls d (trim_undo (snapshot ls desc :: ls_undo ls)) nil.
+
+(* Record an edit of the cells.  On a protected sheet an edit that
+   changes a locked cell is refused, and [ls] stays as it is with a
+   notice. *)
+Definition commit_doc (ls : loop_state) (desc : PrimString.string)
+    (d : undo_entry) : loop_state :=
+  if negb (sheet_protected ls) then record_doc ls desc d
+  else if locked_kept (ls_formats ls) (ls_sheet ls) (ue_sheet d)
+  then record_doc ls desc d
+  else with_notice ls locked_notice.
+
+(* Record an edit of formats, merges, rows, columns, charts, comments,
+   validation rules or column widths, which a protected sheet
+   refuses. *)
+Definition commit_meta (ls : loop_state) (desc : PrimString.string)
+    (d : undo_entry) : loop_state :=
+  if sheet_protected ls then with_notice ls protected_notice
+  else record_doc ls desc d.
 
 (* The current document with the cells and pending input replaced. *)
 Definition doc_cells (ls : loop_state) (s : Sheet)
@@ -219,9 +239,12 @@ Definition commit_entry (ls : loop_state) (r : CellRef)
    not (a formula that does not parse, or, with [validate], text the
    cell's validation rule refuses) leaves the content alone and becomes
    the cell's pending input, which shows as #PARSE.  With [record] the
-   commit is an undoable edit. *)
+   commit is an undoable edit.  A locked cell of a protected sheet takes
+   neither, and [ls] stays as it is with a notice. *)
 Definition commit_core (record validate : bool) (ls : loop_state)
     (r : CellRef) (txt : PrimString.string) : loop_state :=
+  if cell_refuses ls r then with_notice ls locked_notice
+  else
   let made :=
     if orb (negb validate) (commit_allowed (ls_validation ls) r txt)
     then cell_of_text (ls_seed ls) r txt else None in
@@ -260,42 +283,61 @@ Definition do_clear (ls : loop_state) : loop_state :=
   commit_doc ls "clear sheet" (doc_cells ls new_sheet nil nil).
 
 Lemma commit_core_undo_head : forall validate ls r txt,
+  sheet_protected ls = false ->
   exists rest,
     ls_undo (commit_core true validate ls r txt)
     = snapshot ls "edit cell" :: rest.
 Proof.
-  intros validate ls r txt. unfold commit_core, commit_doc, restore.
-  cbv zeta. unfold trim_undo, undo_max_depth. simpl.
+  intros validate ls r txt Hp.
+  unfold commit_core, cell_refuses, commit_doc, record_doc, restore,
+    trim_undo, undo_max_depth.
+  rewrite Hp. cbv zeta. simpl.
   eexists. reflexivity.
 Qed.
 
-(* Undo after a commit gives back the document as it was. *)
+(* Undo after a commit to an unprotected sheet gives back the document
+   as it was. *)
 Theorem undo_after_commit_restores : forall ls r txt,
+  sheet_protected ls = false ->
   ls_sheet (do_undo (commit_to ls r txt)) = ls_sheet ls
   /\ ls_edit_buf (do_undo (commit_to ls r txt)) = ls_edit_buf ls
   /\ ls_parse_errs (do_undo (commit_to ls r txt)) = ls_parse_errs ls
   /\ ls_formats (do_undo (commit_to ls r txt)) = ls_formats ls.
 Proof.
-  intros ls r txt. unfold commit_to.
-  destruct (commit_core_undo_head true ls r txt) as [rest Hu].
+  intros ls r txt Hp. unfold commit_to.
+  destruct (commit_core_undo_head true ls r txt Hp) as [rest Hu].
   unfold do_undo. rewrite Hu. simpl.
   repeat split; reflexivity.
 Qed.
 
-(* Text the cell's validation rule refuses leaves the cell alone and
-   becomes its pending input. *)
+(* On an unprotected sheet, text the cell's validation rule refuses
+   leaves the cell alone and becomes its pending input. *)
 Theorem commit_refused_keeps_cell : forall ls r txt vr,
+  sheet_protected ls = false ->
   all_whitespace txt = false ->
   lookup_validation (ls_validation ls) r = Some vr ->
   check_rule vr txt = false ->
   ls_sheet (commit_to ls r txt) = ls_sheet ls
   /\ lookup_edit (ls_edit_buf (commit_to ls r txt)) r = Some txt.
 Proof.
-  intros ls r txt vr Hws Hlk Hchk.
-  unfold commit_to, commit_core, commit_allowed.
-  rewrite Hws, Hlk. cbv beta iota zeta. rewrite Hchk.
-  unfold commit_entry, commit_doc, restore, doc_cells, put_edit. cbn.
+  intros ls r txt vr Hp Hws Hlk Hchk.
+  unfold commit_to, commit_core, cell_refuses, commit_allowed,
+    commit_entry, commit_doc, record_doc.
+  rewrite Hp, Hws, Hlk. cbv beta iota zeta. rewrite Hchk.
+  unfold restore, doc_cells, put_edit. cbn.
   rewrite cellref_eqb_refl. split; reflexivity.
+Qed.
+
+(* A locked cell of a protected sheet refuses a commit: the sheet,
+   the pending input and the undo history stay as they were. *)
+Theorem commit_to_locked_refused : forall ls r txt,
+  cell_refuses ls r = true ->
+  ls_sheet (commit_to ls r txt) = ls_sheet ls
+  /\ ls_edit_buf (commit_to ls r txt) = ls_edit_buf ls
+  /\ ls_undo (commit_to ls r txt) = ls_undo ls.
+Proof.
+  intros ls r txt H. unfold commit_to, commit_core. rewrite H.
+  unfold with_notice. cbn. repeat split; reflexivity.
 Qed.
 
 (* ----- Sheets ------------------------------------------------------ *)
@@ -342,6 +384,8 @@ Definition switch_to_sheet (ls : loop_state) (new_idx : int) : loop_state :=
        ls_sel_extent := None;
        ls_dirty := ls_dirty ls;
        ls_path := ls_path ls;
+       ls_protected := ls_protected ls;
+       ls_notice := ls_notice ls;
        ls_rev := Z.add (ls_rev ls) 1 |}.
 
 (* ----- Comments ---------------------------------------------------- *)
@@ -368,7 +412,7 @@ Definition do_add_comment (ls : loop_state) (author : PrimString.string)
   | None => ls
   | Some r =>
     if all_whitespace text then ls
-    else commit_doc ls "comment"
+    else commit_meta ls "comment"
            (doc_comments ls (add_comment (ls_comments ls) r (author, time, text)))
   end.
 
@@ -378,7 +422,7 @@ Definition do_delete_comments (ls : loop_state) : loop_state :=
   | None => ls
   | Some r =>
     if has_comments (ls_comments ls) r
-    then commit_doc ls "delete comments"
+    then commit_meta ls "delete comments"
            (doc_comments ls (remove_thread (ls_comments ls) r))
     else ls
   end.
@@ -393,7 +437,7 @@ Definition do_add_chart (ls : loop_state) (range : PrimString.string)
   : option loop_state :=
   match parse_range_text range with
   | Some (tl, br) =>
-    Some (commit_doc ls "new chart"
+    Some (commit_meta ls "new chart"
             (doc_charts ls (mkChart kind tl br title xlabel ylabel
                               :: ls_charts ls)))
   | None => None
@@ -477,6 +521,8 @@ Definition do_move_sheet (ls : loop_state) (from to : int) : loop_state :=
        ls_sel_extent := ls_sel_extent ls;
        ls_dirty := true;
        ls_path := ls_path ls;
+       ls_protected := map (move_index from to) (ls_protected ls);
+       ls_notice := ls_notice ls;
        ls_rev := ls_rev ls |}.
 
 Lemma move_index_right_smoke :
@@ -597,7 +643,7 @@ Definition ge_map_widths (ge : grid_edit) (ws : list (int * Z))
    ranges and, for a column, widths all move with the cells. *)
 Definition apply_grid_edit (ls : loop_state) (ge : grid_edit)
     (desc : PrimString.string) : loop_state :=
-  commit_doc ls desc
+  commit_meta ls desc
     {| ue_sheet := ge_edit_sheet ge (ls_sheet ls);
        ue_edit_buf := ge_map_keyed ge (ls_edit_buf ls);
        ue_parse_errs := ge_map_refs ge (ls_parse_errs ls);
@@ -642,7 +688,7 @@ Definition do_delete_col (ls : loop_state) : loop_state :=
    and a column delete drops the rule of the deleted cell. *)
 Theorem insert_row_moves_format_smoke :
   let a3 := mkRef 0 2%uint63 in
-  let f := mkFormat true 0%Z false AlignLeft NFInteger in
+  let f := mkFormat true 0%Z false AlignLeft NFInteger true in
   ge_map_keyed (mkGridEdit true true 1%uint63) [(a3, f)]
   = [(mkRef 0 3%uint63, f)].
 Proof. vm_compute. reflexivity. Qed.
@@ -699,7 +745,7 @@ Definition do_swap_with_next_row (ls : loop_state) : loop_state :=
     let b := PrimInt63.add a 1 in
     if PrimInt63.leb NUM_ROWS b then ls
     else
-      commit_doc ls "swap rows"
+      commit_meta ls "swap rows"
         {| ue_sheet := swap_rows (ls_sheet ls) a b;
            ue_edit_buf := swap_keyed a b (ls_edit_buf ls);
            ue_parse_errs := swap_refs a b (ls_parse_errs ls);
@@ -757,7 +803,7 @@ Definition do_merge_right (ls : loop_state) : loop_state :=
     if PrimInt63.leb NUM_COLS right_c then ls
     else
       let br := mkRef right_c (cell_row_of r) in
-      commit_doc ls "merge cells" (doc_merges ls (add_merge (ls_merges ls) r br))
+      commit_meta ls "merge cells" (doc_merges ls (add_merge (ls_merges ls) r br))
   end.
 
 (* ----- Validation / width / freeze / seed operators ---------------- *)
@@ -771,12 +817,12 @@ Definition do_set_validation (ls : loop_state) (txt : PrimString.string)
   | None => ls
   | Some r =>
     if all_whitespace txt then
-      commit_doc ls "clear validation"
+      commit_meta ls "clear validation"
         (doc_validation ls (remove_validation (ls_validation ls) r))
     else
       match rule_of_text txt with
       | Some vr =>
-        commit_doc ls "set validation"
+        commit_meta ls "set validation"
           (doc_validation ls (put_validation (ls_validation ls) r vr))
       | None => ls
       end
@@ -786,7 +832,7 @@ Definition do_clear_validation (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
   | Some r =>
-    commit_doc ls "clear validation"
+    commit_meta ls "clear validation"
       (doc_validation ls (remove_validation (ls_validation ls) r))
   end.
 
@@ -812,7 +858,7 @@ Definition do_set_col_width (ls : loop_state) (txt : PrimString.string)
       | Some w => put_col_width (ls_col_widths ls) c (clamp_col_width w)
       | None => remove_col_width (ls_col_widths ls) c
       end in
-    commit_doc ls "set column width" (doc_widths ls ws)
+    commit_meta ls "set column width" (doc_widths ls ws)
   end.
 
 (* [ls] with the frozen pane counts replaced. *)
@@ -843,6 +889,8 @@ Definition set_freeze (ls : loop_state) (fz : int * int) : loop_state :=
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
 (* Freeze the columns left of and the rows above the selected cell;
@@ -890,4 +938,6 @@ Definition do_reseed (ls : loop_state) : loop_state :=
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;
+     ls_protected := ls_protected ls;
+     ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.

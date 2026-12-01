@@ -436,7 +436,7 @@ Definition do_sort (desc : bool) (ls : loop_state) : loop_state :=
       let src := src_rows sorted 0 (PrimArray.make n r0) in
       let dst := dst_rows sorted r0 r0 (PrimArray.make n r0) in
       let move := sort_move tl br r0 dst in
-      commit_doc ls (if desc then "sort descending" else "sort ascending")
+      commit_meta ls (if desc then "sort descending" else "sort ascending")
         {| ue_sheet :=
              sheet_map_rect s tl br
                (fun r =>
@@ -494,7 +494,7 @@ Definition do_paint_format (ls : loop_state) : loop_state :=
   match ls_selected ls, selection_rect ls with
   | Some a, Some (tl, br) =>
     let f := lookup_format (ls_formats ls) a in
-    commit_doc ls "paint format"
+    commit_meta ls "paint format"
       (doc_formats ls (set_rect_formats tl br (fun _ => f) (ls_formats ls)))
   | _, _ => ls
   end.
@@ -506,10 +506,22 @@ Definition do_toggle_bold (ls : loop_state) : loop_state :=
   | Some a, Some (tl, br) =>
     let fm := ls_formats ls in
     let b := negb (fmt_bold (lookup_format fm a)) in
-    commit_doc ls (if b then "bold" else "not bold")
+    commit_meta ls (if b then "bold" else "not bold")
       (doc_formats ls
          (set_rect_formats tl br (fun r => with_bold (lookup_format fm r) b) fm))
   | _, _ => ls
+  end.
+
+(* Lock or unlock every selected cell, as one undo step.  Unlocked
+   cells take new contents while the sheet is protected. *)
+Definition do_set_locked (l : bool) (ls : loop_state) : loop_state :=
+  match selection_rect ls with
+  | Some (tl, br) =>
+    let fm := ls_formats ls in
+    commit_meta ls (if l then "lock cells" else "unlock cells")
+      (doc_formats ls
+         (set_rect_formats tl br (fun r => with_locked (lookup_format fm r) l) fm))
+  | None => ls
   end.
 
 (* ----- Format Cells --------------------------------------------------- *)
@@ -542,14 +554,19 @@ Definition number_format_of (k d : Z) : NumberFormat :=
   else NFInteger.
 
 (* Every selected cell takes the format the dialog gives, as one undo
-   step. *)
+   step, and stays locked or unlocked as it was. *)
 Definition do_format_cells (ls : loop_state) (bold : bool) (color : Z)
     (border : bool) (align kind digits : Z) : loop_state :=
   match selection_rect ls with
   | Some (tl, br) =>
-    let f := mkFormat bold color border (align_of_z align) (number_format_of kind digits) in
-    commit_doc ls "format cells"
-      (doc_formats ls (set_rect_formats tl br (fun _ => f) (ls_formats ls)))
+    let fm := ls_formats ls in
+    commit_meta ls "format cells"
+      (doc_formats ls
+         (set_rect_formats tl br
+            (fun r => mkFormat bold color border (align_of_z align)
+                        (number_format_of kind digits)
+                        (fmt_locked (lookup_format fm r)))
+            fm))
   | None => ls
   end.
 

@@ -2010,6 +2010,64 @@ void test_format_cells() {
   ImGui::DestroyContext();
 }
 
+// On a protected sheet the unlocked cells take new contents and the
+// locked ones refuse them with a notice, as do format, row and sort
+// edits; protection is per sheet, lifted by the same toggle, and kept
+// with the unlocked cells by a save and load.
+void test_protection() {
+  const S::CellRef a1{0, 0}, b1{1, 0}, c1{2, 0};
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, a1, "5");
+  ls = Edit::commit_to(ls, b1, "=A1*2");
+  ls = RangeOps::do_set_locked(false, State::select_cell(ls, a1));
+  check("protect/unlocked",
+        !Formatting::lookup_format(ls.ls_formats, a1).fmt_locked &&
+            Formatting::lookup_format(ls.ls_formats, b1).fmt_locked);
+  ls = State::do_toggle_protect(ls);
+  check("protect/on", State::sheet_protected(ls) &&
+                          std::holds_alternative<std::remove_reference_t<
+                              decltype(ls.ls_undo)>::Nil>(ls.ls_undo.v()));
+  const auto typed = Edit::commit_to(ls, a1, "7");
+  check("protect/unlocked cell takes input",
+        src_at(typed, 0, 0) == "7" && Render::shown_at(typed, 1, 0) == "14" &&
+            typed.ls_notice.empty());
+  const auto refused = Edit::commit_to(ls, b1, "9");
+  check("protect/locked cell refuses",
+        src_at(refused, 1, 0) == "=A1*2" && !refused.ls_notice.empty());
+  const auto bad = Edit::commit_to(ls, b1, "=1+");
+  check("protect/no pending input on a locked cell",
+        !State::lookup_edit(bad.ls_edit_buf, b1).has_value());
+  const auto both = RangeOps::do_clear_selection(State::select_rect(ls, a1, b1));
+  check("protect/clear over a locked cell",
+        src_at(both, 0, 0) == "5" && src_at(both, 1, 0) == "=A1*2");
+  const auto one = State::select_cell(ls, a1);
+  check("protect/clear an unlocked cell",
+        src_at(RangeOps::do_clear_selection(one), 0, 0).empty());
+  const auto empty_locked =
+      RangeOps::do_clear_selection(State::select_rect(ls, a1, S::CellRef{0, 3}));
+  check("protect/empty locked cells may stay empty",
+        src_at(empty_locked, 0, 0).empty());
+  check("protect/format refused",
+        !Formatting::lookup_format(RangeOps::do_toggle_bold(one).ls_formats, a1).fmt_bold &&
+            !RangeOps::do_toggle_bold(one).ls_notice.empty());
+  check("protect/insert row refused", src_at(Edit::do_insert_row(one), 0, 0) == "5");
+  check("protect/unlock refused",
+        Formatting::lookup_format(
+            RangeOps::do_set_locked(false, State::select_cell(ls, c1)).ls_formats, c1)
+            .fmt_locked);
+  check("protect/per sheet", !State::sheet_protected(Edit::switch_to_sheet(ls, 2)));
+  check("protect/notice cleared", SaveLoad::clear_notice(refused).ls_notice.empty());
+  const auto back = SaveLoad::load_text(State::initial_loop_state,
+                                        SaveLoad::build_save_string(ls), "t.txt");
+  check("protect/save and load",
+        State::sheet_protected(back) &&
+            !Formatting::lookup_format(back.ls_formats, a1).fmt_locked &&
+            Formatting::lookup_format(back.ls_formats, b1).fmt_locked);
+  const auto off = State::do_toggle_protect(ls);
+  check("protect/off", !State::sheet_protected(off) &&
+                           src_at(Edit::commit_to(off, b1, "9"), 1, 0) == "9");
+}
+
 // The opener the link tests put in place of the system's: it records
 // the URL it is given.
 std::string g_opened;
@@ -2263,6 +2321,7 @@ int main() {
   test_financial();
   test_format_cells();
   test_links();
+  test_protection();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);
