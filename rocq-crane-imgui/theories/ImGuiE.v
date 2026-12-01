@@ -210,7 +210,12 @@ Inductive imguiE : Type -> Type :=
   | EModalGoalSeek    : imguiE (bool * (PrimString.string *
                                         (PrimString.string * PrimString.string)))
   (* A notice showing the text it was opened with, until OK. *)
-  | EModalNotice      : PrimString.string -> imguiE unit.
+  | EModalNotice      : PrimString.string -> imguiE unit
+  (* The grid cell under the mouse this frame: (true, (column, row)), or
+     (false, _) when the mouse is over none. *)
+  | EHoveredCell      : imguiE (bool * (int * int))
+  (* A tooltip at the mouse showing the text. *)
+  | ETooltip          : PrimString.string -> imguiE unit.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -372,6 +377,10 @@ Definition modal_goal_seek
   trigger EModalGoalSeek.
 Definition modal_notice (id : PrimString.string) : itree imguiE unit :=
   trigger (EModalNotice id).
+Definition hovered_cell : itree imguiE (bool * (int * int)) :=
+  trigger EHoveredCell.
+Definition imgui_tooltip (text : PrimString.string) : itree imguiE unit :=
+  trigger (ETooltip text).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -463,7 +472,9 @@ Crane Extract Inductive imguiE => ""
     "modal_helpers::function_picker(%a0)"
     "imgui_helpers::fbar_word()"
     "modal_helpers::goal_seek()"
-    "modal_helpers::notice(%a0)" ]
+    "modal_helpers::notice(%a0)"
+    "imgui_helpers::hovered_cell()"
+    "imgui_helpers::tooltip(%a0)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -626,3 +637,7 @@ Crane Extract Inlined Constant modal_goal_seek =>
   "modal_helpers::goal_seek()" From "modal_helpers.h".
 Crane Extract Inlined Constant modal_notice =>
   "modal_helpers::notice(%a0)" From "modal_helpers.h".
+Crane Extract Inlined Constant hovered_cell =>
+  "imgui_helpers::hovered_cell()" From "imgui_helpers.h".
+Crane Extract Inlined Constant imgui_tooltip =>
+  "imgui_helpers::tooltip(%a0)" From "imgui_helpers.h".

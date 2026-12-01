@@ -105,7 +105,10 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   text the cell's validation rule refuses); the cell keeps its
   previous value and the formula bar shows the input.  `#ERR` marks a
   cycle, a division by zero, a type mismatch or a `#REF!` reference;
-  `#FUEL` marks evaluation that ran out of fuel.
+  `#FUEL` marks evaluation that ran out of fuel.  Hovering a cell that
+  shows one of these markers explains it; for `#ERR` the tooltip
+  follows the failure through the cells and ranges the formula reads to
+  the part that fails, such as `#ERR: via A1, division by zero in 1/0`.
 * Inserting or deleting a row or column moves formula references,
   formats, validation rules, merges and charts with the cells; a
   reference to a deleted cell becomes `#REF!`.

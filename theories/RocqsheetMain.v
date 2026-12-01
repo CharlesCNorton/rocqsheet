@@ -52,6 +52,7 @@ Definition process_frame (ls : loop_state) : itree imguiE (bool * loop_state) :=
     imgui_separator ;;
     ls3 <- render_tab_bar ls2 ;;
     ls4 <- render_grid ls3 ;;
+    render_cell_tip ls4 ;;
     (* Selection summary + sheet aggregate at bottom. *)
     imgui_separator ;;
     render_status_bar ls4 ;;

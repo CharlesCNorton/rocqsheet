@@ -74,7 +74,13 @@ inline void poll_events() { glfwPollEvents(); }
 // display preferences rebuild the font atlas there.
 inline void (*g_before_frame)() = nullptr;
 
+// The grid cell under the mouse this frame, reset as each frame starts.
+inline bool g_hover_set = false;
+inline int64_t g_hover_c = 0;
+inline int64_t g_hover_r = 0;
+
 inline void new_frame() {
+  g_hover_set = false;
   if (g_before_frame) g_before_frame();
   ImGui_ImplOpenGL3_NewFrame();
   ImGui_ImplGlfw_NewFrame();
@@ -248,8 +254,21 @@ inline int64_t g_drag_r = -1;
 
 // The event of the cell whose Selectable was just submitted, given
 // whether that Selectable reported a click.
+inline std::pair<bool, std::pair<int64_t, int64_t>> hovered_cell() {
+  return {g_hover_set, {g_hover_c, g_hover_r}};
+}
+
+inline void tooltip(const std::string& text) {
+  ImGui::SetTooltip("%s", text.c_str());
+}
+
 inline cell_event cell_interaction(int64_t c, int64_t r, bool clicked) {
   const ImGuiIO& io = ImGui::GetIO();
+  if (ImGui::IsItemHovered()) {
+    g_hover_set = true;
+    g_hover_c = c;
+    g_hover_r = r;
+  }
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) g_cell_drag = false;
   const bool dbl =
       clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);

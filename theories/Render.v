@@ -17,6 +17,7 @@ From Rocqsheet Require Import State.
 From Rocqsheet Require Import Edit.
 From Rocqsheet Require Import Csv.
 From Rocqsheet Require Import Functions.
+From Rocqsheet Require Import ErrorWhy.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -288,6 +289,62 @@ Definition render_grid (ls : loop_state) : itree imguiE loop_state :=
     Ret (apply_col_drag ls' resized c px)
   else
     Ret ls.
+
+(* ----- Error tooltips --------------------------------------------- *)
+
+Definition reason_text (rsn : err_reason) : PrimString.string :=
+  match rsn with
+  | RTooDeep => "an error nested too deeply to trace"
+  | RDeleted => "a reference to a deleted cell (#REF!)"
+  | RCycle r => PrimString.cat "a circular reference back to " (cell_label r)
+  | RDivZero e => PrimString.cat "division by zero in " (show_expr e)
+  | RNotFound e => PrimString.cat "no match in " (show_expr e)
+  | ROutside e => PrimString.cat "an argument outside its range in " (show_expr e)
+  | RTooFew e => PrimString.cat "too few numbers in " (show_expr e)
+  | RNoDraw => "a RAND without a drawn value; enter the formula again"
+  | RWrongType e => PrimString.cat "a value of the wrong type in " (show_expr e)
+  end.
+
+Fixpoint path_text (p : list CellRef) : PrimString.string :=
+  match p with
+  | nil => ""
+  | r :: rest =>
+    PrimString.cat "via " (PrimString.cat (cell_label r)
+                            (PrimString.cat ", " (path_text rest)))
+  end.
+
+Definition explain (t : list CellRef * err_reason) : PrimString.string :=
+  PrimString.cat "#ERR: "
+    (PrimString.cat (path_text (fst t)) (reason_text (snd t))).
+
+(* What the tooltip over cell [r] says: why it shows #PARSE, #ERR or
+   #FUEL, or nothing for a cell showing a value. *)
+Definition cell_tip (ls : loop_state) (r : CellRef) : PrimString.string :=
+  if mem_ref (ls_parse_errs ls) r then
+    "#PARSE: the input did not commit, as a formula that does not parse or text the validation rule refuses; the cell keeps its previous content"
+  else
+    let rr := resolve (ls_merges ls) r in
+    match get_cell (ls_sheet ls) rr with
+    | CForm e =>
+      match eval_expr DEFAULT_FUEL (mark_visited empty_visited rr)
+              (ls_sheet ls) e with
+      | EErr => explain (why_cell (ls_sheet ls) rr e)
+      | EFuel =>
+        "#FUEL: the evaluation ran out of steps; the formulas it reads nest or chain too deeply"
+      | _ => ""
+      end
+    | _ => ""
+    end.
+
+(* The tooltip over the grid cell under the mouse, when that cell
+   shows #PARSE, #ERR or #FUEL. *)
+Definition render_cell_tip (ls : loop_state) : itree imguiE unit :=
+  h <- hovered_cell ;;
+  let '(over, at_) := h in
+  let '(c, r) := at_ in
+  let tip := if over then cell_tip ls (mkRef c r) else "" in
+  if PrimInt63.eqb (PrimString.length tip) 0 then Ret tt
+  else imgui_tooltip tip.
 
 (* After Enter commits, advance the selection one row down so the
    user can stream a column of values without reaching for the

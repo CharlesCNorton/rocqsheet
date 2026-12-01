@@ -1678,6 +1678,53 @@ void test_goal_seek() {
         GoalSeek::do_goal_seek(ls, "B", "5", "A1").first.ls_rev == ls.ls_rev);
 }
 
+// The tooltip over a cell showing #ERR traces the failure to its
+// cause through the cells it passes; #PARSE and #FUEL cells say what
+// the marker means, and a cell showing a value has none.
+void test_cell_tips() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "=1/0");
+  ls = Edit::commit_to(ls, S::CellRef{1, 0}, "=A1+1");
+  ls = Edit::commit_to(ls, S::CellRef{2, 0}, "=SUM(A1:A3)");
+  ls = Edit::commit_to(ls, S::CellRef{3, 0}, "=E1");
+  ls = Edit::commit_to(ls, S::CellRef{4, 0}, "=D1");
+  ls = Edit::commit_to(ls, S::CellRef{5, 0}, "=1+");
+  ls = Edit::commit_to(ls, S::CellRef{6, 0}, "5");
+  ls = Edit::commit_to(ls, S::CellRef{7, 0}, "=INDEX(A1:A3, 9, 1)");
+  auto tip = [&](int64_t c) { return Render::cell_tip(ls, S::CellRef{c, 0}); };
+  check("tips/division", tip(0) == "#ERR: division by zero in 1/0");
+  check("tips/through a cell",
+        tip(1) == "#ERR: via A1, division by zero in 1/0");
+  check("tips/through a range",
+        tip(2) == "#ERR: via A1, division by zero in 1/0");
+  check("tips/cycle",
+        tip(3) == "#ERR: via E1, a circular reference back to D1");
+  check("tips/parse", tip(5).rfind("#PARSE: ", 0) == 0);
+  check("tips/value", tip(6).empty());
+  check("tips/outside",
+        tip(7).rfind("#ERR: an argument outside its range in INDEX(", 0) == 0);
+}
+
+// The cell under the mouse is recorded as the grid draws it.
+void test_hovered_cell() {
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  ImVec2 at{0, 0};
+  auto cells = [&] {
+    imgui_helpers::selectable_cell(4, 7, false, false, "x");
+    at = ImGui::GetItemRectMin();
+  };
+  widget_frame(cells);
+  imgui_helpers::g_hover_set = false;
+  io.AddMousePosEvent(at.x + 2.0f, at.y + 2.0f);
+  widget_frame(cells);
+  widget_frame(cells);
+  const auto h = imgui_helpers::hovered_cell();
+  check("hover/cell under the mouse",
+        h.first && h.second.first == 4 && h.second.second == 7);
+  ImGui::DestroyContext();
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -1823,6 +1870,8 @@ int main() {
   test_function_picker();
   test_fbar_completion();
   test_goal_seek();
+  test_cell_tips();
+  test_hovered_cell();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);
