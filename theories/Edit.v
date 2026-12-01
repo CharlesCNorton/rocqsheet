@@ -319,6 +319,109 @@ Definition switch_to_sheet (ls : loop_state) (new_idx : int) : loop_state :=
        ls_path := ls_path ls;
        ls_rev := Z.add (ls_rev ls) 1 |}.
 
+(* ----- Sheet order ------------------------------------------------ *)
+
+(* Where place [k] goes when the item at [from] moves to [to] and the
+   items between shift over one place to make room. *)
+Definition move_index (from to k : int) : int :=
+  if PrimInt63.eqb k from then to
+  else if andb (PrimInt63.ltb from k) (PrimInt63.leb k to) then k - 1
+  else if andb (PrimInt63.leb to k) (PrimInt63.ltb k from) then k + 1
+  else k.
+
+(* The name at place [k] of [xs], whose head is at place [i]. *)
+Fixpoint name_at (xs : list PrimString.string) (i k : int) : PrimString.string :=
+  match xs with
+  | nil => ""
+  | x :: rest => if PrimInt63.eqb i k then x else name_at rest (i + 1) k
+  end.
+
+(* The names of [all] after the move of [from] to [to], from place [p]
+   on, one for each element of [rest]. *)
+Fixpoint moved_names (all rest : list PrimString.string) (p from to : int)
+  : list PrimString.string :=
+  match rest with
+  | nil => nil
+  | _ :: rest' =>
+    name_at all 0 (move_index to from p)
+      :: moved_names all rest' (p + 1) from to
+  end.
+
+Fixpoint name_count (xs : list PrimString.string) : int :=
+  match xs with
+  | nil => 0
+  | _ :: rest => name_count rest + 1
+  end.
+
+Fixpoint moved_sheets (xs : list (int * Sheet)) (from to : int)
+  : list (int * Sheet) :=
+  match xs with
+  | nil => nil
+  | (k, s) :: rest => (move_index from to k, s) :: moved_sheets rest from to
+  end.
+
+(* Move sheet [from], its cells and its name, to place [to], the sheets
+   between shifting over one place.  The active sheet stays active
+   wherever it lands, with its selection and undo history.  A place
+   outside the workbook leaves it unchanged. *)
+Definition do_move_sheet (ls : loop_state) (from to : int) : loop_state :=
+  let n := name_count (ls_sheet_names ls) in
+  if orb (PrimInt63.eqb from to)
+         (orb (negb (PrimInt63.ltb from n)) (negb (PrimInt63.ltb to n)))
+  then ls
+  else
+    {| ls_sheet := ls_sheet ls;
+       ls_selected := ls_selected ls;
+       ls_fbar_text := ls_fbar_text ls;
+       ls_edit_buf := ls_edit_buf ls;
+       ls_parse_errs := ls_parse_errs ls;
+       ls_undo := ls_undo ls;
+       ls_redo := ls_redo ls;
+       ls_formats := ls_formats ls;
+       ls_other_sheets := moved_sheets (ls_other_sheets ls) from to;
+       ls_active := move_index from to (ls_active ls);
+       ls_charts := ls_charts ls;
+       ls_merges := ls_merges ls;
+       ls_sheet_names :=
+         moved_names (ls_sheet_names ls) (ls_sheet_names ls) 0 from to;
+       ls_show_formulas := ls_show_formulas ls;
+       ls_zoom := ls_zoom ls;
+       ls_auto_recalc := ls_auto_recalc ls;
+       ls_seed := ls_seed ls;
+       ls_validation := ls_validation ls;
+       ls_col_widths := ls_col_widths ls;
+       ls_freeze := ls_freeze ls;
+       ls_named_ranges := ls_named_ranges ls;
+       ls_sel_extent := ls_sel_extent ls;
+       ls_dirty := true;
+       ls_path := ls_path ls;
+       ls_rev := ls_rev ls |}.
+
+Lemma move_index_right_smoke :
+  map (move_index 0 2) [0; 1; 2; 3] = [2; 0; 1; 3].
+Proof. vm_compute. reflexivity. Qed.
+
+Lemma move_index_left_smoke :
+  map (move_index 3 1) [0; 1; 2; 3; 4] = [0; 2; 3; 1; 4].
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem move_sheet_names_smoke :
+  firstn 4 (ls_sheet_names (do_move_sheet initial_loop_state 0 2))
+  = ["Sheet 2"; "Sheet 3"; "Sheet 1"; "Sheet 4"].
+Proof. vm_compute. reflexivity. Qed.
+
+(* The active sheet 0 lands at place 2, and sheet 1, which holds the
+   sales data, moves down to place 0. *)
+Theorem move_sheet_keeps_contents_smoke :
+  let ls := do_move_sheet initial_loop_state 0 2 in
+  ls_active ls = 2 /\ map fst (ls_other_sheets ls) = [0].
+Proof. vm_compute. split; reflexivity. Qed.
+
+Theorem move_sheet_outside_unchanged_smoke :
+  ls_sheet_names (do_move_sheet initial_loop_state 3 16)
+  = ls_sheet_names initial_loop_state.
+Proof. vm_compute. reflexivity. Qed.
+
 Definition cond_apply (b : bool) (f : loop_state -> loop_state)
     (ls : loop_state) : loop_state :=
   if b then f ls else ls.

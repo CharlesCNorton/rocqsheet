@@ -16,6 +16,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -346,8 +347,19 @@ inline std::pair<std::string, bool> input_text(const std::string& id,
 // ----- Tab bar ----------------------------------------------------------
 // Forward declared here; the body lives in src/tab_bar_helpers.cpp
 // where the full [List<std::string>] template body is visible.
-std::pair<int64_t, std::pair<bool, int64_t>> tab_bar_select(
-    const std::string& id, const List<std::string>& names, int64_t current);
+// (selected tab, (right-clicked, its tab)), (moved, (from, to)).
+using TabBarResult = std::pair<std::pair<int64_t, std::pair<bool, int64_t>>,
+                               std::pair<bool, std::pair<int64_t, int64_t>>>;
+TabBarResult tab_bar_select(const std::string& id,
+                            const List<std::string>& names, int64_t current);
+
+// The one move that takes the places 0..n-1 to [order], which gives
+// the original place of the tab shown at each place: (true, (from,
+// to)) when the tab from [from] now shows at [to] with the tabs
+// between shifted over one place, (false, (0, 0)) when no tab moved or
+// the order is not one move.
+std::pair<bool, std::pair<int64_t, int64_t>> single_move(
+    const std::vector<int64_t>& order);
 
 // ----- Menu bar ---------------------------------------------------------
 

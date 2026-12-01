@@ -121,13 +121,17 @@ Inductive imguiE : Type -> Type :=
   | ESameLine         : imguiE unit
   | EFbarRefLabel     : PrimString.string -> imguiE unit
   (* Renders a tab bar.  [names] supplies the per-tab labels; the tab
-     count is the list length.  Returns the selected tab index, and
-     whether a tab was right-clicked this frame with that tab's index.
-     When [current] differs from the index the helper returned the
-     frame before, the workbook switched sheets on its own (a load,
-     say), and the helper selects tab [current]. *)
+     count is the list length.  Returns the selected tab index and
+     whether a tab was right-clicked this frame, with that tab's index;
+     then whether a drag of a tab ended this frame with the tabs in a
+     new order, with the place the tab came from and the place it was
+     dropped at.  The tabs are shown again in the order of [names] on
+     the next frame.  When [current] differs from the index the helper
+     returned the frame before, the workbook switched sheets on its own
+     (a load, say), and the helper selects tab [current]. *)
   | ETabBarSelect     : PrimString.string -> list PrimString.string ->
-                        int -> imguiE (int * (bool * int))
+                        int ->
+                        imguiE ((int * (bool * int)) * (bool * (int * int)))
   (* Inline chart drawing.  [kind] is encoded as Z (0=line, 1=bar,
      2=pie, 3=scatter); [values] is the row-major list of cell values
      in the chart's range; [title] is shown in the chart border. *)
@@ -283,7 +287,7 @@ Definition fbar_ref_label (s : PrimString.string) : itree imguiE unit :=
 Definition imgui_tab_bar_select (id : PrimString.string)
                                 (names : list PrimString.string)
                                 (current : int)
-  : itree imguiE (int * (bool * int)) :=
+  : itree imguiE ((int * (bool * int)) * (bool * (int * int))) :=
   trigger (ETabBarSelect id names current).
 Definition imgui_chart_render (kind : Z) (values : list Z)
                               (title : PrimString.string)

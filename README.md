@@ -109,9 +109,10 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   Ctrl+X copies it and clears it.  Ctrl+V pastes a block of cells from
   the active cell on, moving the references of formulas copied in this
   window as a copy does, and puts a single value in the formula bar.
-* A workbook holds sixteen sheets, one tab each.  Right-clicking a tab,
-  or the Edit menu's Rename Active Sheet, opens a prompt holding the
-  sheet's name; Enter or OK renames the sheet.
+* A workbook holds sixteen sheets, one tab each.  Dragging a tab moves
+  its sheet, cells and name, to where the tab is dropped.
+  Right-clicking a tab, or the Edit menu's Rename Active Sheet, opens a
+  prompt holding the sheet's name; Enter or OK renames the sheet.
 * The View menu's Theme submenu switches between light, dark and two
   high-contrast themes.  Its Text Size submenu steps the text size,
   sets the UI scale, which enlarges the text with every padding and

@@ -126,17 +126,30 @@ Definition setup_columns (ls : loop_state) (count : nat) : itree imguiE unit :=
 Definition num_cols_nat : nat := 260.
 Definition num_rows_nat : nat := 200.
 
-(* The sheet tabs: a click on a tab makes its sheet active, and a
-   right-click makes its sheet active and opens the Rename Sheet prompt
+(* The workbook after the tab bar's frame: sheet [new_idx] active, then
+   the sheet a drag moved, when [moved], from [from] to [to]. *)
+Definition apply_tab_bar (ls : loop_state) (new_idx : int) (moved : bool)
+    (from to : int) : loop_state :=
+  if moved then do_move_sheet (switch_to_sheet ls new_idx) from to
+  else switch_to_sheet ls new_idx.
+
+(* The sheet tabs: a click on a tab makes its sheet active, a drag of a
+   tab moves its sheet to where the tab is dropped, and a right-click
+   makes the tab's sheet active and opens the Rename Sheet prompt
    holding the sheet's name. *)
 Definition render_tab_bar (ls : loop_state) : itree imguiE loop_state :=
   r <- imgui_tab_bar_select "sheets" (ls_sheet_names ls) (ls_active ls) ;;
-  let '(new_idx, ctx) := r in
+  let '(sel, mv) := r in
+  let '(new_idx, ctx) := sel in
   let '(ctx_clicked, ctx_idx) := ctx in
+  let '(moved, places) := mv in
+  let '(from, to) := places in
+  let ls1 := apply_tab_bar ls new_idx moved from to in
   if ctx_clicked then
-    modal_open_with "Rename Sheet" (sheet_name_at ls ctx_idx) ;;
-    Ret (switch_to_sheet ls ctx_idx)
-  else Ret (switch_to_sheet ls new_idx).
+    let k := if moved then move_index from to ctx_idx else ctx_idx in
+    modal_open_with "Rename Sheet" (sheet_name_at ls1 k) ;;
+    Ret (switch_to_sheet ls1 k)
+  else Ret ls1.
 
 Definition cell_value_z (s : Sheet) (r : CellRef) : option Z :=
   match get_cell s r with

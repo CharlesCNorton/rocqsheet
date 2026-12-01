@@ -10,6 +10,7 @@
 #include "../src/sheet_helpers.h"
 #include "../src/wall_clock_helpers.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 using S = Rocqsheet;
 
@@ -1505,22 +1507,22 @@ ImVec2 tab_centre(int k) {
 void test_tab_context_and_prompt() {
   begin_widget_context();
   ImGuiIO& io = ImGui::GetIO();
-  using TabResult = std::pair<int64_t, std::pair<bool, int64_t>>;
-  TabResult r{};
+  imgui_helpers::TabBarResult r{};
   auto tabs = [&] {
     r = imgui_helpers::tab_bar_select("sheets", State::default_sheet_names, 0);
   };
   widget_frame(tabs);
   widget_frame(tabs);
-  check("tabs/selected", r.first == 0 && !r.second.first);
+  check("tabs/selected", r.first.first == 0 && !r.first.second.first);
   io.AddMousePosEvent(tab_centre(2).x, tab_centre(2).y);
   widget_frame(tabs);
   io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
   widget_frame(tabs);
-  check("tabs/right-click", r.first == 0 && r.second.first && r.second.second == 2);
+  check("tabs/right-click", r.first.first == 0 && r.first.second.first &&
+                                r.first.second.second == 2);
   io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
   widget_frame(tabs);
-  check("tabs/right-click once", !r.second.first);
+  check("tabs/right-click once", !r.first.second.first);
 
   modal_helpers::open_with("Rename Sheet", "Budget");
   std::pair<bool, std::string> got{false, ""};
@@ -1534,6 +1536,55 @@ void test_tab_context_and_prompt() {
   }
   check("prompt/prefilled text committed on Enter",
         got.first && got.second == "Budget");
+  ImGui::DestroyContext();
+}
+
+// A tab order is read as the one move that made it; a drag of a tab
+// is reported as that move once the button is up, and the tab bar
+// then shows its tabs in the submitted order again.
+void test_tab_drag() {
+  using imgui_helpers::single_move;
+  using Move = std::pair<bool, std::pair<int64_t, int64_t>>;
+  check("tab order/unmoved", !single_move({0, 1, 2, 3}).first);
+  check("tab order/right", single_move({1, 2, 0, 3}) == Move{true, {0, 2}});
+  check("tab order/left", single_move({0, 3, 1, 2}) == Move{true, {3, 1}});
+  check("tab order/swap", single_move({1, 0}) == Move{true, {1, 0}});
+  check("tab order/not one move", !single_move({2, 1, 0}).first);
+
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  imgui_helpers::TabBarResult r{};
+  auto tabs = [&] {
+    r = imgui_helpers::tab_bar_select("sheets", State::default_sheet_names, 0);
+  };
+  widget_frame(tabs);
+  widget_frame(tabs);
+  ImGuiTabBar* tb = ImGui::GetCurrentContext()->TabBars.GetByIndex(0);
+  std::vector<ImGuiID> before;
+  for (const ImGuiTabItem& t : tb->Tabs) before.push_back(t.ID);
+  const ImVec2 start = tab_centre(0);
+  const ImVec2 end = tab_centre(2);
+  io.AddMousePosEvent(start.x, start.y);
+  widget_frame(tabs);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  widget_frame(tabs);
+  bool moved_while_held = false;
+  for (float x = start.x + 20.0f; x < end.x + 20.0f; x += 20.0f) {
+    io.AddMousePosEvent(std::min(x, end.x), start.y);
+    widget_frame(tabs);
+    moved_while_held = moved_while_held || r.second.first;
+  }
+  check("tab drag/shown moved while held", tb->Tabs[2].ID == before[0]);
+  check("tab drag/no move while held", !moved_while_held);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  widget_frame(tabs);
+  check("tab drag/move reported", r.second == Move{true, {0, 2}});
+  bool restored = true;
+  for (int k = 0; k < tb->Tabs.Size; ++k)
+    restored = restored && tb->Tabs[k].ID == before[static_cast<size_t>(k)];
+  check("tab drag/order restored", restored);
+  widget_frame(tabs);
+  check("tab drag/reported once", !r.second.first);
   ImGui::DestroyContext();
 }
 
@@ -1581,6 +1632,7 @@ int main() {
   test_prefs();
   test_column_widths();
   test_tab_context_and_prompt();
+  test_tab_drag();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);
