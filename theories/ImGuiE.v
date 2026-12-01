@@ -203,7 +203,14 @@ Inductive imguiE : Type -> Type :=
   (* The name being typed before the formula bar's cursor on the last
      frame it had the keyboard: the letters and underscores there in a
      formula; empty when it does not have the keyboard. *)
-  | EFbarWord         : imguiE PrimString.string.
+  | EFbarWord         : imguiE PrimString.string
+  (* The Goal Seek dialog, its first field holding the text it was
+     opened with: (true, (cell to set, (value, cell to change))) on the
+     frame it is confirmed, (false, _) otherwise. *)
+  | EModalGoalSeek    : imguiE (bool * (PrimString.string *
+                                        (PrimString.string * PrimString.string)))
+  (* A notice showing the text it was opened with, until OK. *)
+  | EModalNotice      : PrimString.string -> imguiE unit.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -359,6 +366,12 @@ Definition function_picker (catalogue : PrimString.string)
   : itree imguiE (bool * PrimString.string) :=
   trigger (EFunctionPicker catalogue).
 Definition fbar_word : itree imguiE PrimString.string := trigger EFbarWord.
+Definition modal_goal_seek
+  : itree imguiE (bool * (PrimString.string *
+                          (PrimString.string * PrimString.string))) :=
+  trigger EModalGoalSeek.
+Definition modal_notice (id : PrimString.string) : itree imguiE unit :=
+  trigger (EModalNotice id).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -448,7 +461,9 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::fbar_cursor(%a0)"
     "imgui_helpers::fbar_focus(%a0)"
     "modal_helpers::function_picker(%a0)"
-    "imgui_helpers::fbar_word()" ]
+    "imgui_helpers::fbar_word()"
+    "modal_helpers::goal_seek()"
+    "modal_helpers::notice(%a0)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -607,3 +622,7 @@ Crane Extract Inlined Constant function_picker =>
   "modal_helpers::function_picker(%a0)" From "modal_helpers.h".
 Crane Extract Inlined Constant fbar_word =>
   "imgui_helpers::fbar_word()" From "imgui_helpers.h".
+Crane Extract Inlined Constant modal_goal_seek =>
+  "modal_helpers::goal_seek()" From "modal_helpers.h".
+Crane Extract Inlined Constant modal_notice =>
+  "modal_helpers::notice(%a0)" From "modal_helpers.h".

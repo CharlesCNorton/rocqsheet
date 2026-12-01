@@ -25,6 +25,7 @@ From Rocqsheet Require Import Validation.
 From Rocqsheet Require Import State.
 From Rocqsheet Require Import Edit.
 From Rocqsheet Require Import Functions.
+From Rocqsheet Require Import GoalSeek.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -1107,6 +1108,13 @@ Definition do_insert_function (ls : loop_state) (name : PrimString.string)
   fbar_focus after ;;
   Ret (update_fbar ls txt).
 
+(* Goal Seek from the dialog's texts, its outcome shown in a notice. *)
+Definition run_goal_seek (ls : loop_state)
+    (set_txt to_txt by_txt : PrimString.string) : itree imguiE loop_state :=
+  let r := do_goal_seek ls set_txt to_txt by_txt in
+  modal_open_with "Goal Seek result" (snd r) ;;
+  Ret (fst r).
+
 (* Per-frame modal pump.  Renders every registered modal; the active
    one (armed through [modal_open]) draws and reports the user's
    answer on its commit frame. *)
@@ -1130,10 +1138,16 @@ Definition render_modals (ls : loop_state) : itree imguiE loop_state :=
   fp <- function_picker catalogue ;;
   let '(fdone, fname) := fp in
   ls0e <- (if fdone then do_insert_function ls0d fname else Ret ls0d) ;;
+  gs <- modal_goal_seek ;;
+  let '(gdone, gtxt) := gs in
+  let '(gset, grest) := gtxt in
+  let '(gto, gby) := grest in
+  ls0f <- (if gdone then run_goal_seek ls0e gset gto gby else Ret ls0e) ;;
+  modal_notice "Goal Seek result" ;;
   (* Crash recovery: OK loads the autosave, Cancel retires it. *)
   rec <- modal_confirm "Recover autosave?"
            "An autosave newer than the last save exists. Load it?" ;;
-  ls1 <- (if Z.eqb rec 1%Z then do_recover_autosave ls0e else Ret ls0e) ;;
+  ls1 <- (if Z.eqb rec 1%Z then do_recover_autosave ls0f else Ret ls0f) ;;
   (if Z.eqb rec 2%Z then file_delete (autosave_of (ls_path ls1)) else Ret tt) ;;
   (* Opening another file over unsaved changes.  Save-and-open opens
      only when the save went through; discard-and-open retires the

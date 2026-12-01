@@ -124,7 +124,7 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls_rs := cond_apply rs_clicked do_reseed ls_m in
   Ret ls_rs.
 
-(* Data menu: per-cell validation rules. *)
+(* Data menu: per-cell validation rules, sorting and Goal Seek. *)
 Definition data_menu (ls : loop_state) : itree imguiE loop_state :=
   let has_sel :=
     match ls_selected ls with Some _ => true | _ => false end in
@@ -137,6 +137,15 @@ Definition data_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls2 := cond_apply asc_clicked (do_sort false) ls1 in
   desc_clicked <- imgui_menu_item "Sort Descending" has_sel ;;
   let ls3 := cond_apply desc_clicked (do_sort true) ls2 in
+  (* Goal Seek, the cell to set starting as the active cell. *)
+  gs_clicked <- imgui_menu_item "Goal Seek..." true ;;
+  (if gs_clicked
+   then modal_open_with "Goal Seek"
+          (match ls_selected ls3 with
+           | Some r => cell_label r
+           | None => ""
+           end)
+   else Ret tt) ;;
   Ret ls3.
 
 (* One entry of a preference menu: ticked when [cur], the value in

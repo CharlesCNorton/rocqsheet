@@ -269,6 +269,61 @@ inline std::pair<bool, std::string> function_picker(
   return {done, name};
 }
 
+// The Goal Seek dialog: the cell to set, which starts with the text the
+// dialog was armed with, the value to reach and the cell to change.
+// Returns (done, (set, (value, changing))), done exactly on the frame OK
+// is clicked or Enter is pressed.
+inline std::pair<bool, std::pair<std::string, std::pair<std::string, std::string>>>
+goal_seek() {
+  static char set_buf[32] = "";
+  static char to_buf[64] = "";
+  static char by_buf[32] = "";
+  const char* id = "Goal Seek";
+  bool done = false;
+  if (consume_pending(id)) {
+    std::snprintf(set_buf, sizeof set_buf, "%s", g_pending_text.c_str());
+    g_pending_text.clear();
+    to_buf[0] = '\0';
+    by_buf[0] = '\0';
+  }
+  if (ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    const ImGuiInputTextFlags f = ImGuiInputTextFlags_EnterReturnsTrue;
+    bool enter = ImGui::InputText("Set cell", set_buf, sizeof set_buf, f);
+    enter = ImGui::InputText("To value", to_buf, sizeof to_buf, f) || enter;
+    enter = ImGui::InputText("By changing cell", by_buf, sizeof by_buf, f) || enter;
+    ImGui::Separator();
+    if (button("OK", 120) || enter) {
+      done = true;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (button("Cancel", 120)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+  return {done, {set_buf, {to_buf, by_buf}}};
+}
+
+// A notice: the text the popup [id] was armed with and an OK button.
+inline void notice(const std::string& id) {
+  static std::string text;
+  if (consume_pending(id.c_str())) {
+    text = g_pending_text;
+    g_pending_text.clear();
+  }
+  if (ImGui::BeginPopupModal(id.c_str(), nullptr,
+                             ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::Separator();
+    if (button("OK", 120) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+}
+
 // Find / Replace modal.  Two integer-literal fields; the
 // pair is reported once, on the Replace All frame, with the buffers
 // left intact for the next invocation.

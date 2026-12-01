@@ -1648,6 +1648,36 @@ void test_fbar_completion() {
   check("completion/Down then Tab", type_then_tab("=1+CO", 1) == "=1+COUNT(");
 }
 
+// Goal Seek writes the value that brings the formula to the goal, as an
+// integer when one reaches it exactly and a float otherwise, as one
+// undo step, and reports what it did or why it did nothing.
+void test_goal_seek() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "3");
+  ls = Edit::commit_to(ls, S::CellRef{1, 0}, "=A1*A1+1");
+  const auto hit = GoalSeek::do_goal_seek(ls, "b1", " 50 ", "A1");
+  check("goal seek/integer", src_at(hit.first, 0, 0) == "7");
+  check("goal seek/message",
+        hit.second == "A1 is now 7, which makes B1 50.");
+  check("goal seek/undo",
+        src_at(Edit::do_undo(hit.first), 0, 0) == "3");
+  const auto near = GoalSeek::do_goal_seek(ls, "B1", "3", "A1");
+  const S::Cell c = S::get_cell(near.first.ls_sheet, S::CellRef{0, 0});
+  check("goal seek/float",
+        std::holds_alternative<S::Cell::CFloat>(c.v()) &&
+            std::fabs(std::get<S::Cell::CFloat>(c.v()).d_a0 - std::sqrt(2.0)) <
+                1e-9);
+  const auto miss = GoalSeek::do_goal_seek(ls, "B1", "0", "A1");
+  check("goal seek/unreachable",
+        src_at(miss.first, 0, 0) == "3" &&
+            miss.second == "No value of A1 brings B1 to 0.");
+  check("goal seek/needs a formula",
+        GoalSeek::do_goal_seek(ls, "A1", "5", "B1").second ==
+            "The cell to set must hold a formula.");
+  check("goal seek/bad reference",
+        GoalSeek::do_goal_seek(ls, "B", "5", "A1").first.ls_rev == ls.ls_rev);
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -1792,6 +1822,7 @@ int main() {
   test_function_catalogue();
   test_function_picker();
   test_fbar_completion();
+  test_goal_seek();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);
