@@ -102,6 +102,19 @@ Fixpoint replace_int_in_expr (from to : Z) (e : Expr) : Expr :=
     EHLookupA (replace_int_in_expr from to x) tl br
               (replace_int_in_expr from to i)
   | EMatchA x tl br => EMatchA (replace_int_in_expr from to x) tl br
+  | ETodayF => ETodayF
+  | ENowF => ENowF
+  | ERand => ERand
+  (* The baked draw [k] is randomness, not user-visible data; only
+     the live bound expressions participate in replacement. *)
+  | ERandK k lo hi =>
+    ERandK k (replace_int_in_expr from to lo)
+             (replace_int_in_expr from to hi)
+  | EToInt a => EToInt (replace_int_in_expr from to a)
+  | EToFloat a => EToFloat (replace_int_in_expr from to a)
+  | EToStr a => EToStr (replace_int_in_expr from to a)
+  | EToBool a => EToBool (replace_int_in_expr from to a)
+  | EToDate a => EToDate (replace_int_in_expr from to a)
   end.
 
 Theorem replace_idempotent_when_equal :

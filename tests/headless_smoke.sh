@@ -3,8 +3,8 @@
 #
 # Headless smoke for the rocqsheet binary.  Loads a fixture save
 # file and asserts that --eval against a list of known cells returns
-# the expected values.  Tests --print-csv output ends with a known
-# row.  Exits non-zero on any mismatch so CI fails loudly.
+# the expected values and that --print-csv prints a known row.  Exits
+# non-zero on any mismatch so CI fails loudly.
 
 set -euo pipefail
 
@@ -92,13 +92,36 @@ assert_eval D16 222
 assert_eval E16 2
 assert_eval F16 26
 
-# --print-csv produces non-empty output.
-csv_lines=$("$BIN" --headless --load "$FIX" --print-csv | wc -l)
-if [ "$csv_lines" -lt 1 ]; then
-  echo "FAIL --print-csv: produced no rows" >&2
-  fails=$((fails + 1))
-else
+# explicit coercions; the fixture's R=/W=/Z= directives also ride
+# through this load.
+assert_eval A19 42
+assert_eval B19 7
+assert_eval C19 FALSE
+assert_eval D19 1
+assert_eval E19 6
+
+# Row 21: AVG floors, IFERROR(COUNT(..)) is COUNT's value, an error
+# under IFERROR reaches the fallback, ^ saturates at INT64_MAX, an
+# inverted SUM is 0, an integer and a float add as floats, IF on 0.0
+# takes the else branch, and NOT(TRUE) is 0.
+assert_eval C21 -4
+assert_eval D21 4
+assert_eval E21 99
+assert_eval F21 9223372036854775807
+assert_eval G21 0
+assert_eval H21 2.5
+assert_eval I21 2
+assert_eval J21 0
+
+# --print-csv prints the same values, formulas evaluated.
+mapfile -t csv_lines < <("$BIN" --headless --load "$FIX" --print-csv)
+csv_row="${csv_lines[20]:-}"
+want_row="-7,0,-4,4,99,9223372036854775807,0,2.5,2,0"
+if [ "$csv_row" = "$want_row" ]; then
   ok=$((ok + 1))
+else
+  echo "FAIL --print-csv row 21: got [$csv_row] want [$want_row]" >&2
+  fails=$((fails + 1))
 fi
 
 # --exec on a non-existent macro must report the pending engine and exit 3.

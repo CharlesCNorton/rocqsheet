@@ -87,12 +87,12 @@ Definition fnv_step (acc x : Z) : Z :=
 Definition fnv (xs : list Z) : Digest :=
   fold_left fnv_step xs fnv_offset.
 
-(* Smoke: identical input lists hash identically with the FNV
-   instantiation.  vm_compute on small inputs is fine. *)
-Theorem fnv_deterministic_smoke :
-  fnv [1; 2; 3] = fnv [1; 2; 3].
-Proof. reflexivity. Qed.
+(* Smoke: the FNV instantiation tells the order of the inputs apart,
+   and the formula digest apart from an input digest. *)
+Theorem fnv_order_sensitive_smoke :
+  fnv [1; 2; 3] <> fnv [3; 2; 1].
+Proof. vm_compute. intro H. discriminate H. Qed.
 
-Theorem value_hash_fnv_deterministic_smoke :
-  value_hash fnv 7 [11; 13; 17] = value_hash fnv 7 [11; 13; 17].
-Proof. reflexivity. Qed.
+Theorem value_hash_fnv_formula_sensitive_smoke :
+  value_hash fnv 7 [11; 13; 17] <> value_hash fnv 11 [7; 13; 17].
+Proof. vm_compute. intro H. discriminate H. Qed.

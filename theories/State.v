@@ -1,7 +1,7 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
-(* Loop-state record, demo content, and the pure helpers (cell_display,
-   select_cell, update_fbar, push_undo) that every higher-level module
-   in the runtime builds on. *)
+(* Loop-state record, demo content, the cell printer, and the pure
+   helpers (cell_display, select_cell, update_fbar, snapshots for undo)
+   that every higher-level module in the runtime builds on. *)
 
 From Corelib Require Import PrimString PrimInt63.
 From Stdlib Require Import List BinInt.
@@ -10,11 +10,13 @@ From Crane Require Extraction.
 From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Crane Require Import Monads.ITree.
 From Rocqsheet Require Import Rocqsheet.
+From Rocqsheet Require Import Parser.
 From Rocqsheet Require Import ImGuiE.
 From Rocqsheet Require Import Formatting.
 From Rocqsheet Require Import NumberFormat.
 From Rocqsheet Require Import Charts.
 From Rocqsheet Require Import Merges.
+From Rocqsheet Require Import Validation.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -38,10 +40,6 @@ Crane Extract Inlined Constant int_of_nat =>
 
 Axiom string_of_z : Z -> PrimString.string.
 Crane Extract Inlined Constant string_of_z =>
-  "std::to_string(%a0)".
-
-Axiom string_of_float : PrimFloat.float -> PrimString.string.
-Crane Extract Inlined Constant string_of_float =>
   "std::to_string(%a0)".
 
 (* Column-header label generation: A..Z then AA..IZ. *)
@@ -203,351 +201,376 @@ Definition demo_sheet : Sheet :=
                        (EInt 0%Z)) in
   s.
 
-(* ----- Pretty printer (Cell -> source text) ----------------------- *)
+(* ----- Printer (Cell -> source text) ------------------------------ *)
+(* [show_cell] prints the text that, typed into the cell, commits back
+   to the same cell; the formula bar shows it and the save file stores
+   it.  Formulas print with the parentheses the grammar needs and no
+   others. *)
 
-Fixpoint show_expr (e : Expr) : PrimString.string :=
+Definition paren (b : bool) (t : PrimString.string) : PrimString.string :=
+  if b then PrimString.cat "(" (PrimString.cat t ")") else t.
+
+(* A reference as text; one outside the grid prints as #REF!. *)
+Definition ref_label (r : CellRef) : PrimString.string :=
+  if valid_ref r then cell_label r else "#REF!".
+
+Definition range_label (tl br : CellRef) : PrimString.string :=
+  PrimString.cat (ref_label tl) (PrimString.cat ":" (ref_label br)).
+
+(* An integer literal.  A negative one prints with a leading minus;
+   INT64_MIN, whose magnitude does not fit, prints as a difference. *)
+Definition show_int (n : Z) : PrimString.string :=
+  if Z.ltb n (-9223372036854775807)%Z
+  then "(-9223372036854775807-1)"
+  else string_of_z n.
+
+(* Double every quote character of [s]. *)
+Fixpoint dq_escape_aux (s : PrimString.string) (len i : int)
+    (acc : PrimString.string) (fuel : nat) : PrimString.string :=
+  match fuel with
+  | O => acc
+  | S fuel' =>
+    if PrimInt63.leb len i then acc
+    else
+      let piece := PrimString.sub s i 1 in
+      let acc' :=
+        if PrimInt63.eqb (PrimString.get s i) 34
+        then PrimString.cat acc (PrimString.cat piece piece)
+        else PrimString.cat acc piece in
+      dq_escape_aux s len (PrimInt63.add i 1) acc' fuel'
+  end.
+
+(* A string literal: quoted, with each quote inside doubled. *)
+Definition str_literal (s : PrimString.string) : PrimString.string :=
+  PrimString.cat dquote_str
+    (PrimString.cat (dq_escape_aux s (PrimString.length s) 0 "" STR_FUEL)
+                    dquote_str).
+
+Theorem str_literal_doubles_quotes :
+  str_literal (PrimString.cat "a" (PrimString.cat dquote_str "b"))
+  = PrimString.cat dquote_str
+      (PrimString.cat "a"
+        (PrimString.cat dquote_str
+          (PrimString.cat dquote_str (PrimString.cat "b" dquote_str)))).
+Proof. vm_compute. reflexivity. Qed.
+
+(* Precedence levels of the formula grammar: 0 is a comparison (the
+   top of a formula or of an argument), 1 a sum, 2 a product, 3 a
+   factor.  A binary operator prints its left operand at its own level
+   and its right operand one level up, matching the grammar's
+   left-associative chains. *)
+Fixpoint show_expr_at (lvl : nat) (e : Expr) : PrimString.string :=
   match e with
-  | EInt n => string_of_z n
-  | ERef r => cell_label r
-  | EAdd a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")+(")
-                 (PrimString.cat (show_expr b) ")")
-  | ESub a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")-(")
-                 (PrimString.cat (show_expr b) ")")
-  | EMul a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")*(")
-                 (PrimString.cat (show_expr b) ")")
-  | EDiv a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")/(")
-                 (PrimString.cat (show_expr b) ")")
-  | EEq a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")=(")
-                 (PrimString.cat (show_expr b) ")")
-  | ELt a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")<(")
-                 (PrimString.cat (show_expr b) ")")
-  | EGt a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")>(")
-                 (PrimString.cat (show_expr b) ")")
-  | EIf c t e =>
+  | EInt n => show_int n
+  | ERef r => ref_label r
+  | EFloat f => float_to_literal f
+  | EStr sv => str_literal sv
+  | EBool b => if b then "TRUE" else "FALSE"
+  | ENot (EEq a b) =>
+    paren (Nat.ltb 0 lvl)
+      (PrimString.cat (show_expr_at 1 a)
+        (PrimString.cat "<>" (show_expr_at 1 b)))
+  | ENot a => PrimString.cat "NOT(" (PrimString.cat (show_expr_at 0 a) ")")
+  | EEq a b =>
+    paren (Nat.ltb 0 lvl)
+      (PrimString.cat (show_expr_at 1 a)
+        (PrimString.cat "=" (show_expr_at 1 b)))
+  | ELt a b =>
+    paren (Nat.ltb 0 lvl)
+      (PrimString.cat (show_expr_at 1 a)
+        (PrimString.cat "<" (show_expr_at 1 b)))
+  | EGt a b =>
+    paren (Nat.ltb 0 lvl)
+      (PrimString.cat (show_expr_at 1 a)
+        (PrimString.cat ">" (show_expr_at 1 b)))
+  | EAdd a b =>
+    paren (Nat.ltb 1 lvl)
+      (PrimString.cat (show_expr_at 1 a)
+        (PrimString.cat "+" (show_expr_at 2 b)))
+  | ESub (EInt 0%Z) b =>
+    (* The parser's reading of a unary minus. *)
+    PrimString.cat "-" (show_expr_at 3 b)
+  | ESub a b =>
+    paren (Nat.ltb 1 lvl)
+      (PrimString.cat (show_expr_at 1 a)
+        (PrimString.cat "-" (show_expr_at 2 b)))
+  | EMul a b =>
+    paren (Nat.ltb 2 lvl)
+      (PrimString.cat (show_expr_at 2 a)
+        (PrimString.cat "*" (show_expr_at 3 b)))
+  | EDiv a b =>
+    paren (Nat.ltb 2 lvl)
+      (PrimString.cat (show_expr_at 2 a)
+        (PrimString.cat "/" (show_expr_at 3 b)))
+  | EMod a b =>
+    paren (Nat.ltb 2 lvl)
+      (PrimString.cat (show_expr_at 2 a)
+        (PrimString.cat "%" (show_expr_at 3 b)))
+  | EPow a b =>
+    paren (Nat.ltb 2 lvl)
+      (PrimString.cat (show_expr_at 2 a)
+        (PrimString.cat "^" (show_expr_at 3 b)))
+  | EIf c t f =>
     PrimString.cat "IF("
-      (PrimString.cat (show_expr c)
+      (PrimString.cat (show_expr_at 0 c)
         (PrimString.cat ","
-          (PrimString.cat (show_expr t)
+          (PrimString.cat (show_expr_at 0 t)
             (PrimString.cat ","
-              (PrimString.cat (show_expr e) ")")))))
-  | EMod a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")%(")
-                 (PrimString.cat (show_expr b) ")")
-  | EPow a b => PrimString.cat
-                 (PrimString.cat
-                   (PrimString.cat "(" (show_expr a))
-                   ")^(")
-                 (PrimString.cat (show_expr b) ")")
-  | ENot a => PrimString.cat "NOT(" (PrimString.cat (show_expr a) ")")
-  | EAnd a b => PrimString.cat "AND("
-                 (PrimString.cat (show_expr a)
-                   (PrimString.cat ","
-                     (PrimString.cat (show_expr b) ")")))
-  | EOr a b => PrimString.cat "OR("
-                (PrimString.cat (show_expr a)
-                  (PrimString.cat ","
-                    (PrimString.cat (show_expr b) ")")))
+              (PrimString.cat (show_expr_at 0 f) ")")))))
+  | EAnd a b =>
+    PrimString.cat "AND("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
+  | EOr a b =>
+    PrimString.cat "OR("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
   | ESum tl br =>
-    PrimString.cat "SUM("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "SUM(" (PrimString.cat (range_label tl br) ")")
   | EAvg tl br =>
-    PrimString.cat "AVG("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "AVG(" (PrimString.cat (range_label tl br) ")")
   | ECount tl br =>
     (* The rectangle-cardinality constructor is spelled
        RANGE_SIZE at the surface; COUNT is the numeric counter. *)
-    PrimString.cat "RANGE_SIZE("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "RANGE_SIZE(" (PrimString.cat (range_label tl br) ")")
   | ECountN tl br =>
-    PrimString.cat "COUNT("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "COUNT(" (PrimString.cat (range_label tl br) ")")
   | ECountA tl br =>
-    PrimString.cat "COUNTA("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "COUNTA(" (PrimString.cat (range_label tl br) ")")
   | ESumIf tl br op lit sumtl =>
     PrimString.cat "SUMIF("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br)
-            (PrimString.cat ","
-              (PrimString.cat (show_cmp op)
-                (PrimString.cat (string_of_z lit)
-                  (PrimString.cat ","
-                    (PrimString.cat (cell_label sumtl) ")"))))))))
+      (PrimString.cat (range_label tl br)
+        (PrimString.cat ","
+          (PrimString.cat (show_cmp op)
+            (PrimString.cat (string_of_z lit)
+              (PrimString.cat ","
+                (PrimString.cat (ref_label sumtl) ")"))))))
   | ECountIf tl br op lit =>
     PrimString.cat "COUNTIF("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br)
-            (PrimString.cat ","
-              (PrimString.cat (show_cmp op)
-                (PrimString.cat (string_of_z lit) ")"))))))
+      (PrimString.cat (range_label tl br)
+        (PrimString.cat ","
+          (PrimString.cat (show_cmp op)
+            (PrimString.cat (string_of_z lit) ")"))))
   | EAvgIf tl br op lit sumtl =>
     PrimString.cat "AVERAGEIF("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br)
-            (PrimString.cat ","
-              (PrimString.cat (show_cmp op)
-                (PrimString.cat (string_of_z lit)
-                  (PrimString.cat ","
-                    (PrimString.cat (cell_label sumtl) ")"))))))))
+      (PrimString.cat (range_label tl br)
+        (PrimString.cat ","
+          (PrimString.cat (show_cmp op)
+            (PrimString.cat (string_of_z lit)
+              (PrimString.cat ","
+                (PrimString.cat (ref_label sumtl) ")"))))))
   | EVarSamp tl br =>
-    PrimString.cat "VAR("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "VAR(" (PrimString.cat (range_label tl br) ")")
   | EVarPop tl br =>
-    PrimString.cat "VARP("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "VARP(" (PrimString.cat (range_label tl br) ")")
   | EStdevSamp tl br =>
-    PrimString.cat "STDEV("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "STDEV(" (PrimString.cat (range_label tl br) ")")
   | EStdevPop tl br =>
-    PrimString.cat "STDEVP("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "STDEVP(" (PrimString.cat (range_label tl br) ")")
   | EIfErr a fb =>
     PrimString.cat "IFERROR("
-      (PrimString.cat (show_expr a)
-        (PrimString.cat ","
-          (PrimString.cat (show_expr fb) ")")))
-  | EFloat f => string_of_float f
-  | EFAdd a b => PrimString.cat
-                  (PrimString.cat
-                    (PrimString.cat "(" (show_expr a))
-                    ").+(")
-                  (PrimString.cat (show_expr b) ")")
-  | EFSub a b => PrimString.cat
-                  (PrimString.cat
-                    (PrimString.cat "(" (show_expr a))
-                    ").-(")
-                  (PrimString.cat (show_expr b) ")")
-  | EFMul a b => PrimString.cat
-                  (PrimString.cat
-                    (PrimString.cat "(" (show_expr a))
-                    ").*(")
-                  (PrimString.cat (show_expr b) ")")
-  | EFDiv a b => PrimString.cat
-                  (PrimString.cat
-                    (PrimString.cat "(" (show_expr a))
-                    ")./(")
-                  (PrimString.cat (show_expr b) ")")
-  | EStr s => PrimString.cat """" (PrimString.cat s """")
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 fb) ")")))
+  | EFAdd a b =>
+    PrimString.cat "FADD("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
+  | EFSub a b =>
+    PrimString.cat "FSUB("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
+  | EFMul a b =>
+    PrimString.cat "FMUL("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
+  | EFDiv a b =>
+    PrimString.cat "FDIV("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
   | EConcat a b =>
     PrimString.cat "CONCAT("
-      (PrimString.cat (show_expr a)
-        (PrimString.cat ","
-          (PrimString.cat (show_expr b) ")")))
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
   | ELen a =>
-    PrimString.cat "LEN(" (PrimString.cat (show_expr a) ")")
+    PrimString.cat "LEN(" (PrimString.cat (show_expr_at 0 a) ")")
   | ESubstr a b c =>
     PrimString.cat "SUBSTR("
-      (PrimString.cat (show_expr a)
+      (PrimString.cat (show_expr_at 0 a)
         (PrimString.cat ","
-          (PrimString.cat (show_expr b)
+          (PrimString.cat (show_expr_at 0 b)
             (PrimString.cat ","
-              (PrimString.cat (show_expr c) ")")))))
-  | EBool b => if b then "TRUE" else "FALSE"
-  | EBNot a => PrimString.cat "BNOT(" (PrimString.cat (show_expr a) ")")
-  | EUpper a => PrimString.cat "UPPER(" (PrimString.cat (show_expr a) ")")
-  | ELower a => PrimString.cat "LOWER(" (PrimString.cat (show_expr a) ")")
-  | ETrim a => PrimString.cat "TRIM(" (PrimString.cat (show_expr a) ")")
-  | EFind a b => PrimString.cat "FIND("
-                  (PrimString.cat (show_expr a)
-                    (PrimString.cat ","
-                      (PrimString.cat (show_expr b) ")")))
+              (PrimString.cat (show_expr_at 0 c) ")")))))
+  | EBNot a =>
+    PrimString.cat "BNOT(" (PrimString.cat (show_expr_at 0 a) ")")
+  | EBAnd a b =>
+    PrimString.cat "BAND("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
+  | EBOr a b =>
+    PrimString.cat "BOR("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
+  | EUpper a =>
+    PrimString.cat "UPPER(" (PrimString.cat (show_expr_at 0 a) ")")
+  | ELower a =>
+    PrimString.cat "LOWER(" (PrimString.cat (show_expr_at 0 a) ")")
+  | ETrim a =>
+    PrimString.cat "TRIM(" (PrimString.cat (show_expr_at 0 a) ")")
+  | EFind a b =>
+    PrimString.cat "FIND("
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
   | EReplaceS a b c d =>
     PrimString.cat "REPLACE("
-      (PrimString.cat (show_expr a)
+      (PrimString.cat (show_expr_at 0 a)
         (PrimString.cat ","
-          (PrimString.cat (show_expr b)
+          (PrimString.cat (show_expr_at 0 b)
             (PrimString.cat ","
-              (PrimString.cat (show_expr c)
+              (PrimString.cat (show_expr_at 0 c)
                 (PrimString.cat ","
-                  (PrimString.cat (show_expr d) ")")))))))
+                  (PrimString.cat (show_expr_at 0 d) ")")))))))
   | EMedian tl br =>
-    PrimString.cat "MEDIAN("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":" (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "MEDIAN(" (PrimString.cat (range_label tl br) ")")
   | EModeV tl br =>
-    PrimString.cat "MODE("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":" (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "MODE(" (PrimString.cat (range_label tl br) ")")
   | ERank x tl br =>
     PrimString.cat "RANK("
-      (PrimString.cat (show_expr x)
-        (PrimString.cat ","
-          (PrimString.cat (cell_label tl)
-            (PrimString.cat ":"
-              (PrimString.cat (cell_label br) ")")))))
+      (PrimString.cat (show_expr_at 0 x)
+        (PrimString.cat "," (PrimString.cat (range_label tl br) ")")))
   | EPercentile x tl br =>
     PrimString.cat "PERCENTILE("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br)
-            (PrimString.cat ","
-              (PrimString.cat (show_expr x) ")")))))
+      (PrimString.cat (range_label tl br)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 x) ")")))
   | ENpvZ x tl br =>
     PrimString.cat "NPV("
-      (PrimString.cat (show_expr x)
-        (PrimString.cat ","
-          (PrimString.cat (cell_label tl)
-            (PrimString.cat ":"
-              (PrimString.cat (cell_label br) ")")))))
+      (PrimString.cat (show_expr_at 0 x)
+        (PrimString.cat "," (PrimString.cat (range_label tl br) ")")))
   | EVLookup x tl br i =>
     PrimString.cat "VLOOKUP("
-      (PrimString.cat (show_expr x)
+      (PrimString.cat (show_expr_at 0 x)
         (PrimString.cat ","
-          (PrimString.cat (cell_label tl)
-            (PrimString.cat ":"
-              (PrimString.cat (cell_label br)
-                (PrimString.cat ","
-                  (PrimString.cat (show_expr i) ")")))))))
+          (PrimString.cat (range_label tl br)
+            (PrimString.cat ","
+              (PrimString.cat (show_expr_at 0 i) ")")))))
   | EHLookup x tl br i =>
     PrimString.cat "HLOOKUP("
-      (PrimString.cat (show_expr x)
+      (PrimString.cat (show_expr_at 0 x)
         (PrimString.cat ","
-          (PrimString.cat (cell_label tl)
-            (PrimString.cat ":"
-              (PrimString.cat (cell_label br)
-                (PrimString.cat ","
-                  (PrimString.cat (show_expr i) ")")))))))
+          (PrimString.cat (range_label tl br)
+            (PrimString.cat ","
+              (PrimString.cat (show_expr_at 0 i) ")")))))
   | EMatchV x tl br =>
     PrimString.cat "MATCH("
-      (PrimString.cat (show_expr x)
-        (PrimString.cat ","
-          (PrimString.cat (cell_label tl)
-            (PrimString.cat ":"
-              (PrimString.cat (cell_label br) ")")))))
+      (PrimString.cat (show_expr_at 0 x)
+        (PrimString.cat "," (PrimString.cat (range_label tl br) ")")))
   | EIndex tl br a b =>
     PrimString.cat "INDEX("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br)
+      (PrimString.cat (range_label tl br)
+        (PrimString.cat ","
+          (PrimString.cat (show_expr_at 0 a)
             (PrimString.cat ","
-              (PrimString.cat (show_expr a)
-                (PrimString.cat ","
-                  (PrimString.cat (show_expr b) ")")))))))
+              (PrimString.cat (show_expr_at 0 b) ")")))))
   | EDate3 a b c =>
     PrimString.cat "DATE("
-      (PrimString.cat (show_expr a)
+      (PrimString.cat (show_expr_at 0 a)
         (PrimString.cat ","
-          (PrimString.cat (show_expr b)
+          (PrimString.cat (show_expr_at 0 b)
             (PrimString.cat ","
-              (PrimString.cat (show_expr c) ")")))))
+              (PrimString.cat (show_expr_at 0 c) ")")))))
   | EWeekdayF a =>
-    PrimString.cat "WEEKDAY(" (PrimString.cat (show_expr a) ")")
+    PrimString.cat "WEEKDAY(" (PrimString.cat (show_expr_at 0 a) ")")
   | EEdateF a b =>
     PrimString.cat "EDATE("
-      (PrimString.cat (show_expr a)
-        (PrimString.cat ","
-          (PrimString.cat (show_expr b) ")")))
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
   | EEomonthF a b =>
     PrimString.cat "EOMONTH("
-      (PrimString.cat (show_expr a)
-        (PrimString.cat ","
-          (PrimString.cat (show_expr b) ")")))
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 b) ")")))
   | EDatedif a b c =>
     PrimString.cat "DATEDIF("
-      (PrimString.cat (show_expr a)
+      (PrimString.cat (show_expr_at 0 a)
         (PrimString.cat ","
-          (PrimString.cat (show_expr b)
+          (PrimString.cat (show_expr_at 0 b)
             (PrimString.cat ","
-              (PrimString.cat (show_expr c) ")")))))
+              (PrimString.cat (show_expr_at 0 c) ")")))))
   | EVLookupA x tl br i =>
     PrimString.cat "VLOOKUP("
-      (PrimString.cat (show_expr x)
+      (PrimString.cat (show_expr_at 0 x)
         (PrimString.cat ","
-          (PrimString.cat (cell_label tl)
-            (PrimString.cat ":"
-              (PrimString.cat (cell_label br)
-                (PrimString.cat ","
-                  (PrimString.cat (show_expr i) ",1)")))))))
+          (PrimString.cat (range_label tl br)
+            (PrimString.cat ","
+              (PrimString.cat (show_expr_at 0 i) ",1)")))))
   | EHLookupA x tl br i =>
     PrimString.cat "HLOOKUP("
-      (PrimString.cat (show_expr x)
+      (PrimString.cat (show_expr_at 0 x)
         (PrimString.cat ","
-          (PrimString.cat (cell_label tl)
-            (PrimString.cat ":"
-              (PrimString.cat (cell_label br)
-                (PrimString.cat ","
-                  (PrimString.cat (show_expr i) ",1)")))))))
+          (PrimString.cat (range_label tl br)
+            (PrimString.cat ","
+              (PrimString.cat (show_expr_at 0 i) ",1)")))))
   | EMatchA x tl br =>
     PrimString.cat "MATCH("
-      (PrimString.cat (show_expr x)
-        (PrimString.cat ","
-          (PrimString.cat (cell_label tl)
-            (PrimString.cat ":"
-              (PrimString.cat (cell_label br) ",1)")))))
-  | EBAnd a b => PrimString.cat "BAND("
-                  (PrimString.cat (show_expr a)
-                    (PrimString.cat ","
-                      (PrimString.cat (show_expr b) ")")))
-  | EBOr a b => PrimString.cat "BOR("
-                 (PrimString.cat (show_expr a)
-                   (PrimString.cat ","
-                     (PrimString.cat (show_expr b) ")")))
+      (PrimString.cat (show_expr_at 0 x)
+        (PrimString.cat "," (PrimString.cat (range_label tl br) ",1)")))
+  | ETodayF => "TODAY()"
+  | ENowF => "NOW()"
+  | ERand => "RAND()"
+  (* The baked draw is randomness, not source: re-committing the
+     rendered text re-rolls it from the workbook seed. *)
+  | ERandK _ lo hi =>
+    PrimString.cat "RANDBETWEEN("
+      (PrimString.cat (show_expr_at 0 lo)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 hi) ")")))
+  | EToInt a =>
+    PrimString.cat "TO_INT(" (PrimString.cat (show_expr_at 0 a) ")")
+  | EToFloat a =>
+    PrimString.cat "TO_FLOAT(" (PrimString.cat (show_expr_at 0 a) ")")
+  | EToStr a =>
+    PrimString.cat "TO_STR(" (PrimString.cat (show_expr_at 0 a) ")")
+  | EToBool a =>
+    PrimString.cat "TO_BOOL(" (PrimString.cat (show_expr_at 0 a) ")")
+  | EToDate a =>
+    PrimString.cat "TO_DATE(" (PrimString.cat (show_expr_at 0 a) ")")
   | EMin tl br =>
-    PrimString.cat "MIN("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "MIN(" (PrimString.cat (range_label tl br) ")")
   | EMax tl br =>
-    PrimString.cat "MAX("
-      (PrimString.cat (cell_label tl)
-        (PrimString.cat ":"
-          (PrimString.cat (cell_label br) ")")))
+    PrimString.cat "MAX(" (PrimString.cat (range_label tl br) ")")
   end.
+
+Definition show_expr (e : Expr) : PrimString.string := show_expr_at 0 e.
 
 Definition show_cell (c : Cell) : PrimString.string :=
   match c with
   | CEmpty   => ""
   | CLit n   => string_of_z n
-  | CFloat f => string_of_float f
-  | CStr s   => s
+  | CFloat f => float_to_literal f
+  | CStr sv  =>
+    (* Plain text when typing it back gives the same text cell,
+       otherwise a string-literal formula. *)
+    if plain_text_ok sv then sv else PrimString.cat "=" (str_literal sv)
   | CBool b  => if b then "TRUE" else "FALSE"
   | CForm e  => PrimString.cat "=" (show_expr e)
   | CDate d  => date_to_string d
   end.
+
+(* ----- Undo snapshots ----------------------------------------- *)
+
+(* Everything an edit can change on the active sheet, kept by undo and
+   redo: the cells, the pending invalid entries, and the cell-attached
+   formats, charts, merges, validation rules, column widths and named
+   ranges that row and column edits move. *)
+Record undo_entry : Type := mkUndo {
+  ue_sheet        : Sheet;
+  ue_edit_buf     : list (CellRef * PrimString.string);
+  ue_parse_errs   : list CellRef;
+  ue_formats      : FormatMap;
+  ue_charts       : list Chart;
+  ue_merges       : MergeList;
+  ue_validation   : ValidationMap;
+  ue_col_widths   : list (int * Z);
+  ue_named_ranges : list (PrimString.string * CellRef);
+  ue_desc         : PrimString.string
+}.
 
 (* ----- Loop state --------------------------------------------- *)
 
@@ -572,10 +595,15 @@ Record loop_state : Type := mkLoop {
   ls_sheet        : Sheet;
   ls_selected     : option CellRef;
   ls_fbar_text    : PrimString.string;
+  (* Pending invalid input on the active sheet: text whose commit was
+     rejected (a formula that does not parse, or text a validation rule
+     refuses).  The cell itself keeps its previous content; the text
+     shows in the formula bar and the cell shows #PARSE until a commit
+     succeeds. *)
   ls_edit_buf     : list (CellRef * PrimString.string);
   ls_parse_errs   : list CellRef;
-  ls_undo         : list (Sheet * PrimString.string);
-  ls_redo         : list (Sheet * PrimString.string);
+  ls_undo         : list undo_entry;
+  ls_redo         : list undo_entry;
   ls_formats      : FormatMap;
   ls_other_sheets : list (int * Sheet);
   ls_active       : int;
@@ -590,18 +618,65 @@ Record loop_state : Type := mkLoop {
      press, -10 per Ctrl+-, clamped to [50, 300].  Used by render
      to scale column widths. *)
   ls_zoom : Z;
-  (* When [false], edits do not propagate through the dep graph until
-     the user presses F9 (Recalc).  The eval pipeline has no
-     memoisation layer yet, so this flag is honoured by
-     [render_one_cell] which holds the last-rendered value when
-     auto-recalc is off. *)
+  (* The Auto-Recalc preference.  Every frame evaluates the visible
+     cells, so values are always current; the flag is kept for the
+     View menu and the future dependency-graph recalculation. *)
   ls_auto_recalc : bool;
+  (* Workbook randomness seed.  Commit-time [seed_formula] folds it
+     with the cell index, so RAND / RANDBETWEEN draws reproduce bit
+     for bit across save / load under the same seed. *)
+  ls_seed : Z;
+  (* Per-cell input validation rules, enforced by [commit_to]. *)
+  ls_validation : ValidationMap;
+  (* Per-column display width overrides in pixels (at 100% zoom);
+     columns absent from the list use the 80px default. *)
+  ls_col_widths : list (int * Z);
+  (* Frozen pane counts as (columns, rows): the leading
+     [fst] grid columns and [snd] grid rows stay pinned while the
+     rest scrolls.  (0, 0) freezes only the built-in header row and
+     row-number column. *)
+  ls_freeze : int * int;
+  (* Named ranges: surface names resolvable to cell refs at parse
+     time. *)
+  ls_named_ranges : list (PrimString.string * CellRef);
+  (* Selection anchor for range selection: [Some a] with a selected
+     cell [s] spans the rectangle between them; [None] is a
+     single-cell selection. *)
+  ls_sel_anchor : option CellRef;
   (* True when the workbook has edits not yet written by a
      user-initiated save.  Set by every mutating commit, cleared by
      save / load.  Drives the 30-second autosave and the
      save-before-exit confirm. *)
-  ls_dirty : bool
+  ls_dirty : bool;
+  (* The document file: where Save writes, and the base of the
+     autosave path. *)
+  ls_path : PrimString.string;
+  (* Revision of the active sheet's cells, advanced whenever they
+     change or another sheet becomes active; caches of values computed
+     from the sheet key on it. *)
+  ls_rev : Z
 }.
+
+(* Column-width override helpers. *)
+Fixpoint lookup_col_width (ws : list (int * Z)) (c : int) : option Z :=
+  match ws with
+  | nil => None
+  | (c', w) :: rest =>
+    if PrimInt63.eqb c c' then Some w else lookup_col_width rest c
+  end.
+
+Fixpoint remove_col_width (ws : list (int * Z)) (c : int)
+  : list (int * Z) :=
+  match ws with
+  | nil => nil
+  | (c', w) :: rest =>
+    if PrimInt63.eqb c c' then remove_col_width rest c
+    else (c', w) :: remove_col_width rest c
+  end.
+
+Definition put_col_width (ws : list (int * Z)) (c : int) (w : Z)
+  : list (int * Z) :=
+  (c, w) :: remove_col_width ws c.
 
 (* Helpers for the [ls_sheet_names] list. *)
 Fixpoint list_set_nth_string (xs : list PrimString.string) (n : nat)
@@ -661,10 +736,39 @@ Definition initial_charts : list Chart :=
   ; mkChart ChartBar     (ref_at 0 2) (ref_at 3 2) []
   ; mkChart ChartScatter (ref_at 0 4) (ref_at 2 4) [] ].
 
+(* Default workbook randomness seed; any fixed value works, the
+   reproducibility contract only needs save / load to preserve it. *)
+Definition default_seed : Z := 20608%Z.
+
+(* The document a fresh session saves to. *)
+Definition default_doc_path : PrimString.string := "rocqsheet.txt".
+
 Definition initial_loop_state : loop_state :=
-  mkLoop demo_sheet None "" nil nil nil nil demo_formats
-         initial_other_sheets 0%uint63 initial_charts nil
-         default_sheet_names false 100%Z true false.
+  {| ls_sheet := demo_sheet;
+     ls_selected := None;
+     ls_fbar_text := "";
+     ls_edit_buf := nil;
+     ls_parse_errs := nil;
+     ls_undo := nil;
+     ls_redo := nil;
+     ls_formats := demo_formats;
+     ls_other_sheets := initial_other_sheets;
+     ls_active := 0%uint63;
+     ls_charts := initial_charts;
+     ls_merges := nil;
+     ls_sheet_names := default_sheet_names;
+     ls_show_formulas := false;
+     ls_zoom := 100%Z;
+     ls_auto_recalc := true;
+     ls_seed := default_seed;
+     ls_validation := nil;
+     ls_col_widths := nil;
+     ls_freeze := (0, 0);
+     ls_named_ranges := nil;
+     ls_sel_anchor := None;
+     ls_dirty := false;
+     ls_path := default_doc_path;
+     ls_rev := 0%Z |}.
 
 (* ----- Edit-buffer / parse-error helpers -------------------- *)
 
@@ -712,8 +816,7 @@ Definition parse_marker : PrimString.string := "#PARSE".
 (* Distinguish fuel exhaustion from genuine evaluation errors. *)
 Definition fuel_marker : PrimString.string := "#FUEL".
 
-(* Three-state display: text, is-error (renders red), is-fuel (renders
-   amber).  The renderer surfaces the two as separate visual classes. *)
+(* Display text and an is-error flag (errors render red). *)
 Definition cell_display (s : Sheet) (ms : MergeList) (errs : list CellRef)
                         (fm : FormatMap) (r : CellRef)
   : PrimString.string * bool :=
@@ -739,6 +842,8 @@ Definition cell_display (s : Sheet) (ms : MergeList) (errs : list CellRef)
       end
     end.
 
+(* The formula bar's text for a cell: pending invalid input when there
+   is some, otherwise the cell's source. *)
 Definition fbar_for_cell
     (eb : list (CellRef * PrimString.string)) (s : Sheet) (r : CellRef)
   : PrimString.string :=
@@ -750,22 +855,26 @@ Definition fbar_for_cell
 (* ----- Pure event handlers --------------------------------- *)
 
 (* Maximum undo-stack depth.  Every push trims the head to keep
-   long-running sessions from accumulating unbounded sheet snapshots
-   on the heap.  Wired through by [trim_undo] below; future config
-   work can move this onto [loop_state] for per-session overrides. *)
+   long-running sessions from accumulating unbounded snapshots on the
+   heap. *)
 Definition undo_max_depth : nat := 100.
 
-Definition trim_undo (xs : list (Sheet * PrimString.string))
-  : list (Sheet * PrimString.string) :=
+Definition trim_undo (xs : list undo_entry) : list undo_entry :=
   firstn undo_max_depth xs.
 
-Definition push_undo (ls : loop_state) (before : Sheet)
-                     (desc : PrimString.string) : loop_state :=
-  mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (trim_undo ((before, desc) :: ls_undo ls)) nil (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true.
+(* The current state of everything undo restores, labelled [desc]. *)
+Definition snapshot (ls : loop_state) (desc : PrimString.string)
+    : undo_entry :=
+  {| ue_sheet := ls_sheet ls;
+     ue_edit_buf := ls_edit_buf ls;
+     ue_parse_errs := ls_parse_errs ls;
+     ue_formats := ls_formats ls;
+     ue_charts := ls_charts ls;
+     ue_merges := ls_merges ls;
+     ue_validation := ls_validation ls;
+     ue_col_widths := ls_col_widths ls;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_desc := desc |}.
 
 (* What text to show in the menu bar's "Undo" / "Redo" item: the
    description of the head entry, or the empty string when the stack
@@ -773,23 +882,43 @@ Definition push_undo (ls : loop_state) (before : Sheet)
 Definition next_undo_desc (ls : loop_state) : PrimString.string :=
   match ls_undo ls with
   | nil => ""
-  | (_, d) :: _ => d
+  | u :: _ => ue_desc u
   end.
 
 Definition next_redo_desc (ls : loop_state) : PrimString.string :=
   match ls_redo ls with
   | nil => ""
-  | (_, d) :: _ => d
+  | u :: _ => ue_desc u
   end.
 
+(* Selecting a cell collapses any range anchor: a plain click or
+   arrow move is a single-cell selection. *)
 Definition select_cell (ls : loop_state) (r : CellRef) : loop_state :=
-  mkLoop (ls_sheet ls) (Some r)
-         (fbar_for_cell (ls_edit_buf ls) (ls_sheet ls) r)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (ls_undo ls) (ls_redo ls) (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls)
-         (ls_dirty ls).
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := Some r;
+     ls_fbar_text := fbar_for_cell (ls_edit_buf ls) (ls_sheet ls) r;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_sel_anchor := None;
+     ls_dirty := ls_dirty ls;
+     ls_path := ls_path ls;
+     ls_rev := ls_rev ls |}.
 
 (* Rename the active sheet.  Empty names are rejected; sheet
    names persist via the save format's N= directive, so a rename
@@ -798,29 +927,113 @@ Definition do_rename_sheet (ls : loop_state) (name : PrimString.string)
   : loop_state :=
   if PrimInt63.eqb (PrimString.length name) 0 then ls
   else
-    mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-           (ls_edit_buf ls) (ls_parse_errs ls)
-           (ls_undo ls) (ls_redo ls) (ls_formats ls)
-           (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-           (ls_merges ls)
-           (list_set_nth_string (ls_sheet_names ls)
-              (nat_of_int (ls_active ls)) name)
-           (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true.
+    {| ls_sheet := ls_sheet ls;
+       ls_selected := ls_selected ls;
+       ls_fbar_text := ls_fbar_text ls;
+       ls_edit_buf := ls_edit_buf ls;
+       ls_parse_errs := ls_parse_errs ls;
+       ls_undo := ls_undo ls;
+       ls_redo := ls_redo ls;
+       ls_formats := ls_formats ls;
+       ls_other_sheets := ls_other_sheets ls;
+       ls_active := ls_active ls;
+       ls_charts := ls_charts ls;
+       ls_merges := ls_merges ls;
+       ls_sheet_names := list_set_nth_string (ls_sheet_names ls)
+                           (nat_of_int (ls_active ls)) name;
+       ls_show_formulas := ls_show_formulas ls;
+       ls_zoom := ls_zoom ls;
+       ls_auto_recalc := ls_auto_recalc ls;
+       ls_seed := ls_seed ls;
+       ls_validation := ls_validation ls;
+       ls_col_widths := ls_col_widths ls;
+       ls_freeze := ls_freeze ls;
+       ls_named_ranges := ls_named_ranges ls;
+       ls_sel_anchor := ls_sel_anchor ls;
+       ls_dirty := true;
+       ls_path := ls_path ls;
+       ls_rev := ls_rev ls |}.
 
-(* Dirty-flag writer used by save (false), load-recovery
-   (true), and the discard-and-close path (false). *)
+(* Dirty-flag writer used by save (false), autosave recovery (true),
+   and the discard-and-close path (false). *)
 Definition set_dirty (ls : loop_state) (d : bool) : loop_state :=
-  mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (ls_undo ls) (ls_redo ls) (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls)
-         (ls_zoom ls) (ls_auto_recalc ls) d.
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_sel_anchor := ls_sel_anchor ls;
+     ls_dirty := d;
+     ls_path := ls_path ls;
+     ls_rev := ls_rev ls |}.
+
+(* Point the workbook at a new document file. *)
+Definition set_path (ls : loop_state) (p : PrimString.string) : loop_state :=
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_sel_anchor := ls_sel_anchor ls;
+     ls_dirty := ls_dirty ls;
+     ls_path := p;
+     ls_rev := ls_rev ls |}.
 
 Definition update_fbar (ls : loop_state) (s : PrimString.string) : loop_state :=
-  mkLoop (ls_sheet ls) (ls_selected ls) s
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (ls_undo ls) (ls_redo ls) (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls)
-         (ls_dirty ls).
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := s;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_sel_anchor := ls_sel_anchor ls;
+     ls_dirty := ls_dirty ls;
+     ls_path := ls_path ls;
+     ls_rev := ls_rev ls |}.

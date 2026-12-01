@@ -7,11 +7,18 @@
 #define INCLUDED_IMGUI_HELPERS
 
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <memory>
+#include <system_error>
+#include <unordered_map>
 #include <utility>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -48,6 +55,13 @@ enum class cell_event { None, Selected, DoubleClicked };
 
 inline bool should_close() {
   return g_window ? glfwWindowShouldClose(g_window) : true;
+}
+// cancel a pending close while the save-confirm modal runs,
+// or re-request it after the user picks an exit path.
+inline void set_should_close(bool v) {
+  if (g_window) {
+    glfwSetWindowShouldClose(g_window, v ? GLFW_TRUE : GLFW_FALSE);
+  }
 }
 inline void poll_events() { glfwPollEvents(); }
 
@@ -318,7 +332,129 @@ inline bool file_write(const std::string& path, const std::string& content) {
   return f.good();
 }
 
+// Rotate up to three numbered backups before writing a new save:
+// <path>.bak.3 is deleted, <path>.bak.2 -> .bak.3, .bak.1 -> .bak.2,
+// then <path> -> <path>.bak.1.  Missing files are silently skipped.
+inline void rotate_bak(const std::string& path) {
+  std::string b3 = path + ".bak.3";
+  std::string b2 = path + ".bak.2";
+  std::string b1 = path + ".bak.1";
+  std::remove(b3.c_str());
+  std::rename(b2.c_str(), b3.c_str());
+  std::rename(b1.c_str(), b2.c_str());
+  std::rename(path.c_str(), b1.c_str());
+}
+
+// Atomic save: write to <path>.tmp, fsync, rotate .bak.{1,2,3},
+// rename <path>.tmp to <path>.  A crash between the open and the
+// rename leaves the previous save intact.
+inline bool file_save_atomic(const std::string& path,
+                             const std::string& content) {
+  std::string tmp_path = path + ".tmp";
+  {
+    std::ofstream f(tmp_path);
+    if (!f) return false;
+    f << content;
+    if (!f.good()) return false;
+  }
+  // Best-effort fsync so the bytes are durable before we rename.
+  int fd = ::open(tmp_path.c_str(), O_RDONLY);
+  if (fd >= 0) {
+    ::fsync(fd);
+    ::close(fd);
+  }
+  rotate_bak(path);
+  if (std::rename(tmp_path.c_str(), path.c_str()) != 0) {
+    std::remove(tmp_path.c_str());
+    return false;
+  }
+  return true;
+}
+
+// Document locks.  A document is locked through an advisory write lock
+// on the side file <document>.lock, so locking never creates the
+// document and saving, which renames the document into place, leaves
+// the lock where it is.  Locks are keyed by the canonical path, so two
+// spellings of one file share a lock, and held until [file_unlock] or
+// process exit.
+inline std::unordered_map<std::string, int>& lock_table() {
+  static std::unordered_map<std::string, int> table;
+  return table;
+}
+
+inline std::string lock_key(const std::string& path) {
+  std::error_code ec;
+  const std::filesystem::path abs = std::filesystem::absolute(path, ec);
+  if (ec) return path;
+  const std::filesystem::path canon = std::filesystem::weakly_canonical(abs, ec);
+  return ec ? abs.string() : canon.string();
+}
+
+// True when this process holds the lock on [path], already or now;
+// false when another process holds it.  When the side file cannot be
+// created (a read-only directory, say) there is nothing to lock, and
+// the call returns true.
+inline bool file_lock(const std::string& path) {
+  auto& table = lock_table();
+  const std::string key = lock_key(path);
+  if (table.count(key)) return true;
+  const std::string side = key + ".lock";
+  int fd = ::open(side.c_str(), O_RDWR | O_CREAT, 0644);
+  if (fd < 0) return true;
+  struct flock fl{};
+  fl.l_type   = F_WRLCK;
+  fl.l_whence = SEEK_SET;
+  fl.l_start  = 0;
+  fl.l_len    = 0;
+  if (::fcntl(fd, F_SETLK, &fl) != 0) {
+    ::close(fd);
+    return false;
+  }
+  table.emplace(key, fd);
+  return true;
+}
+
+inline void file_unlock(const std::string& path) {
+  auto& table = lock_table();
+  auto it = table.find(lock_key(path));
+  if (it == table.end()) return;
+  ::close(it->second);
+  table.erase(it);
+}
+
+// ----- Status bar cache -------------------------------------------------
+// The status bar's sheet aggregate for one sheet revision.
+
+inline bool g_status_set = false;
+inline int64_t g_status_rev = 0;
+inline std::string g_status_text;
+
+inline std::pair<bool, std::string> status_lookup(int64_t rev) {
+  if (g_status_set && g_status_rev == rev) return {true, g_status_text};
+  return {false, std::string{}};
+}
+
+inline void status_store(int64_t rev, const std::string& text) {
+  g_status_set = true;
+  g_status_rev = rev;
+  g_status_text = text;
+}
+
 // ----- Clipboard --------------------------------------------------------
+//
+// OS clipboard interop: the GLFW ImGui backend's default
+// clipboard handlers are `glfwGetClipboardString` / `glfwSetClipboardString`
+// which sit directly on top of the OS clipboard (X11 selection / Wayland
+// data device / macOS pasteboard / Win32 OpenClipboard).  So
+// `do_copy` and `do_paste` already cross process boundaries — pasting
+// into another application picks the cell text up, and pasting from
+// another application drops its text into the formula bar.
+//
+// What's NOT yet done is the TSV-format half: when the
+// selection is a multi-cell range, `do_copy` should emit tab-separated
+// values so a paste into Excel / Numbers / LibreOffice unpacks into a
+// matching range.  That work depends on range selection (replace `ls_selected`
+// with a (TL, BR) range) and is deferred here.
 
 inline std::string clipboard_get() {
   const char* s = ImGui::GetClipboardText();
@@ -329,46 +465,93 @@ inline void clipboard_set(const std::string& s) {
 }
 
 // ----- Keyboard shortcuts -----------------------------------------------
-//
-// Reports whether Ctrl+<key> was pressed this frame.  [k] must be a
-// single-character string; a few well-known multi-char names map to
-// special keys.
 
+// True while a text field (the formula bar or a prompt's field) has the
+// keyboard or a modal prompt is open, so key presses belong there and
+// not to the grid.
+inline bool want_text_input() {
+  return ImGui::GetIO().WantTextInput ||
+         ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId |
+                                    ImGuiPopupFlags_AnyPopupLevel);
+}
+
+// The key of a one-character shortcut name: a letter, a digit, '`',
+// '=' or '-'.
+inline ImGuiKey shortcut_key(const std::string& k) {
+  if (k.size() != 1) return ImGuiKey_None;
+  char c = k[0];
+  if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
+  if (c >= 'A' && c <= 'Z') return static_cast<ImGuiKey>(ImGuiKey_A + (c - 'A'));
+  if (c >= '0' && c <= '9') return static_cast<ImGuiKey>(ImGuiKey_0 + (c - '0'));
+  if (c == '`') return ImGuiKey_GraveAccent;
+  if (c == '=') return ImGuiKey_Equal;
+  if (c == '-') return ImGuiKey_Minus;
+  return ImGuiKey_None;
+}
+
+// The keypad key that stands for the same zoom shortcut.
+inline ImGuiKey keypad_twin(ImGuiKey key) {
+  switch (key) {
+    case ImGuiKey_Equal: return ImGuiKey_KeypadAdd;
+    case ImGuiKey_Minus: return ImGuiKey_KeypadSubtract;
+    case ImGuiKey_0:     return ImGuiKey_Keypad0;
+    default:             return ImGuiKey_None;
+  }
+}
+
+inline bool shortcut_pressed(const std::string& k) {
+  const ImGuiKey key = shortcut_key(k);
+  if (key == ImGuiKey_None) return false;
+  if (ImGui::IsKeyPressed(key)) return true;
+  const ImGuiKey twin = keypad_twin(key);
+  return twin != ImGuiKey_None && ImGui::IsKeyPressed(twin);
+}
+
+// Ctrl+<k> pressed this frame, with neither Shift nor Alt held.
 inline bool ctrl_key_pressed(const std::string& k) {
-  if (!ImGui::GetIO().KeyCtrl) return false;
-  if (ImGui::GetIO().KeyShift) return false;
-  if (k.size() == 1) {
-    char c = k[0];
-    if (c >= 'a' && c <= 'z') c -= 32;
-    if (c >= 'A' && c <= 'Z') {
-      ImGuiKey key = static_cast<ImGuiKey>(ImGuiKey_A + (c - 'A'));
-      return ImGui::IsKeyPressed(key);
-    }
-  }
-  return false;
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyCtrl || io.KeyShift || io.KeyAlt) return false;
+  return shortcut_pressed(k);
 }
 
+// Ctrl+Shift+<k> pressed this frame, without Alt.
 inline bool ctrl_shift_key_pressed(const std::string& k) {
-  if (!ImGui::GetIO().KeyCtrl)  return false;
-  if (!ImGui::GetIO().KeyShift) return false;
-  if (k.size() == 1) {
-    char c = k[0];
-    if (c >= 'a' && c <= 'z') c -= 32;
-    if (c >= 'A' && c <= 'Z') {
-      ImGuiKey key = static_cast<ImGuiKey>(ImGuiKey_A + (c - 'A'));
-      return ImGui::IsKeyPressed(key);
-    }
-  }
-  return false;
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyCtrl || !io.KeyShift || io.KeyAlt) return false;
+  return shortcut_pressed(k);
 }
 
+inline ImGuiKey named_key(const std::string& k) {
+  if (k == "Up")        return ImGuiKey_UpArrow;
+  if (k == "Down")      return ImGuiKey_DownArrow;
+  if (k == "Left")      return ImGuiKey_LeftArrow;
+  if (k == "Right")     return ImGuiKey_RightArrow;
+  if (k == "Tab")       return ImGuiKey_Tab;
+  if (k == "Home")      return ImGuiKey_Home;
+  if (k == "End")       return ImGuiKey_End;
+  if (k == "PageUp")    return ImGuiKey_PageUp;
+  if (k == "PageDown")  return ImGuiKey_PageDown;
+  if (k == "Delete")    return ImGuiKey_Delete;
+  if (k == "Enter")     return ImGuiKey_Enter;
+  return ImGuiKey_None;
+}
+
+// A press of the named key with no Ctrl, Alt or Super held, so that
+// Ctrl+arrow and the like reach only their own handlers.
 inline bool key_pressed(const std::string& k) {
-  if (k == "Up")    return ImGui::IsKeyPressed(ImGuiKey_UpArrow);
-  if (k == "Down")  return ImGui::IsKeyPressed(ImGuiKey_DownArrow);
-  if (k == "Left")  return ImGui::IsKeyPressed(ImGuiKey_LeftArrow);
-  if (k == "Right") return ImGui::IsKeyPressed(ImGuiKey_RightArrow);
-  if (k == "Tab")   return ImGui::IsKeyPressed(ImGuiKey_Tab);
-  return false;
+  const ImGuiIO& io = ImGui::GetIO();
+  if (io.KeyCtrl || io.KeyAlt || io.KeySuper) return false;
+  const ImGuiKey key = named_key(k);
+  return key != ImGuiKey_None && ImGui::IsKeyPressed(key);
+}
+
+// A press of the named arrow key with Ctrl held and neither Shift nor
+// Alt: the jump to the next non-empty cell.
+inline bool ctrl_arrow_pressed(const std::string& k) {
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!io.KeyCtrl || io.KeyShift || io.KeyAlt) return false;
+  const ImGuiKey key = named_key(k);
+  return key != ImGuiKey_None && ImGui::IsKeyPressed(key);
 }
 
 // ----- Formula bar reference label -------------------------------------

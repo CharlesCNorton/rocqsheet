@@ -46,8 +46,24 @@ Theorem cond_pred_eq_smoke :
   apply_cond_pred (CPEqZ 5%Z) 5%Z = true.
 Proof. reflexivity. Qed.
 
-(* Conditional rules never alter eval. *)
-Theorem cond_rules_do_not_affect_eval :
-  forall (cr : CondRules) s r fuel,
-    eval_cell fuel s r = eval_cell fuel s r.
-Proof. reflexivity. Qed.
+(* Exactly one of the three predicates on [n] holds for any value. *)
+Theorem cond_preds_partition : forall n v,
+  orb (orb (apply_cond_pred (CPLtZ n) v) (apply_cond_pred (CPEqZ n) v))
+      (apply_cond_pred (CPGtZ n) v) = true
+  /\ andb (apply_cond_pred (CPLtZ n) v) (apply_cond_pred (CPEqZ n) v) = false
+  /\ andb (apply_cond_pred (CPLtZ n) v) (apply_cond_pred (CPGtZ n) v) = false
+  /\ andb (apply_cond_pred (CPEqZ n) v) (apply_cond_pred (CPGtZ n) v) = false.
+Proof.
+  intros n v. simpl.
+  destruct (Z.compare_spec v n) as [H|H|H].
+  - subst. rewrite Z.ltb_irrefl, Z.eqb_refl, Z.gtb_ltb, Z.ltb_irrefl.
+    repeat split.
+  - rewrite (proj2 (Z.ltb_lt v n) H).
+    rewrite (proj2 (Z.eqb_neq v n) (Z.lt_neq _ _ H)).
+    rewrite Z.gtb_ltb, (proj2 (Z.ltb_ge n v) (Z.lt_le_incl _ _ H)).
+    repeat split.
+  - rewrite (proj2 (Z.ltb_ge v n) (Z.lt_le_incl _ _ H)).
+    rewrite (proj2 (Z.eqb_neq v n) (not_eq_sym (Z.lt_neq _ _ H))).
+    rewrite Z.gtb_ltb, (proj2 (Z.ltb_lt n v) H).
+    repeat split.
+Qed.

@@ -2,26 +2,32 @@
 
 ![Rocqsheet screenshot](assets/screenshot.png)
 
-A small spreadsheet whose evaluation kernel is written in
-[Rocq](https://rocq-prover.org/) and extracted to C++ with
-[Crane](https://github.com/bloomberg/crane).  A Dear ImGui front-end
-consumes the extracted kernel and provides the editable grid.
+A small spreadsheet written in [Rocq](https://rocq-prover.org/) and
+extracted to C++ with [Crane](https://github.com/bloomberg/crane).
+The evaluation kernel, the formula parser, the editing operations,
+the save format and the per-frame UI logic are Rocq definitions; a
+Dear ImGui front-end draws the window, and small C++ helpers perform
+the ImGui calls, file access and the loops that replace deep
+recursions over the grid.
 
 ## Verified properties
 
-`theories/Rocqsheet.v` proves:
+`theories/Rocqsheet.v` proves, among others:
 
-* `get_set_eq` — writing a value to a cell and reading the same
-  cell back returns that value.
-* `get_set_neq` — writing one cell does not disturb another with a
-  different array index.
-* `eval_empty`, `eval_lit` — `eval_cell` on an empty cell is `0`,
-  on a literal is the literal.
-* `smoke_computes` — `(2+3)*7` evaluates to `35`.
+* `get_set_eq`, `get_set_neq` — writing a cell and reading it back
+  returns the written value; writing one cell leaves the others alone.
 * `eval_self_cycle_diverges`, `eval_divzero` — self-cycles and
-  division by zero return `None`.
+  division by zero evaluate to an error.
+* `eval_add_promotes_float`, `eval_div_mixed_is_float` — an integer
+  and a float combine as floats.
 
-The parser, the ImGui front-end, and the file I/O are plain C++.
+`theories/FuelMonotone.v` proves `fuel_monotone_all`: once evaluation
+produces a result with some fuel, more fuel produces the same result.
+Other theory files cover the printer and parser (`State.v`,
+`Parser.v`), row and column edits and the references they move
+(`Shift.v`, `InsertWithShift.v`), undo (`Edit.v`), the save format's
+escaping (`SaveLoad.v`), CSV and HTML export (`Csv.v`, `Html.v`), and
+a small-step machine for the integer fragment (`RocqsheetCofix.v`).
 
 ## Build
 
@@ -30,7 +36,7 @@ git clone --recurse-submodules https://github.com/CharlesCNorton/rocqsheet.git
 cd rocqsheet
 make           # extract + configure + build
 make run       # launch the GUI
-make test      # parser and kernel runtime tests
+make test      # theories, runtime tests, headless smoke test
 ```
 
 Requirements:
@@ -59,20 +65,47 @@ OpenGL ships with the OS as a framework; nothing extra to install.
 
 ## Usage
 
-* Click a cell to select; double-click to edit.
-* Type a number to set a literal; type `=A1+B2` (or `=(A1+B1)*7`,
-  `=A1/0`) for a formula.
-* Operators: `+ - * /`, parentheses, comparison `=`/`<`/`>` (return
-  `1` or `0`), and `IF(cond, then, else)`.  Cell refs are
-  `<column><1-based row>` where columns run `A..IZ` over rows
-  `1..200`.
-* `#PARSE` indicates a malformed formula.  `#ERR` indicates a
-  cycle, divide-by-zero, or out-of-fuel evaluation.
-* Ctrl+Z / Ctrl+Y for undo / redo (64 levels).
-* Ctrl+C / Ctrl+V copies the active cell's source through the OS
-  clipboard.
-* Ctrl+S / Ctrl+O save and load `rocqsheet.txt` in a `col,row,source`
-  line format.
+* `rocqsheet [--load FILE]` opens `FILE`, or `rocqsheet.txt` in the
+  working directory; a file that does not exist yet is created by the
+  first save.  A second window on the same file is refused.
+* Click a cell to select it, type into the formula bar, and press
+  Enter to commit and move down.  Arrows, Home / End, PageUp /
+  PageDown and Tab move the selection while no text field has the
+  keyboard; Ctrl+arrow jumps to the next filled cell.
+* Plain input is classified: `42` is an integer, `2.5` and `1e3`
+  floats, `2026-06-04` a date, `TRUE` / `FALSE` booleans, and anything
+  else text.  Input starting with `=` is a formula.
+* Formula operators: `+ - * / % ^`, parentheses, unary minus, and the
+  comparisons `= < > <>`, which give `1` or `0`.  Integer division
+  floors; an integer and a float combine as floats.  Strings are
+  written `"..."` with `""` for a quote inside.
+* Functions include `IF`, `IFERROR`, `NOT`, `AND`, `OR`, `SUM`, `AVG`,
+  `MIN`, `MAX`, `COUNT`, `COUNTA`, `RANGE_SIZE`, `SUMIF`, `COUNTIF`,
+  `AVERAGEIF`, `VAR`, `VARP`, `STDEV`, `STDEVP`, `MEDIAN`, `MODE`,
+  `RANK`, `PERCENTILE`, `NPV`, `VLOOKUP`, `HLOOKUP`, `MATCH`, `INDEX`,
+  `CONCAT`, `LEN`, `SUBSTR`, `UPPER`, `LOWER`, `TRIM`, `FIND`,
+  `REPLACE`, `DATE`, `WEEKDAY`, `EDATE`, `EOMONTH`, `DATEDIF`, `TODAY`,
+  `NOW`, `RAND`, `RANDBETWEEN` and the `TO_INT` / `TO_FLOAT` /
+  `TO_STR` / `TO_BOOL` / `TO_DATE` conversions.  Cell refs are
+  `<column><1-based row>` with columns `A..IZ` over rows `1..200`.
+* `#PARSE` marks input that did not commit (a malformed formula, or
+  text the cell's validation rule refuses); the cell keeps its
+  previous value and the formula bar shows the input.  `#ERR` marks a
+  cycle, a division by zero, a type mismatch or a `#REF!` reference;
+  `#FUEL` marks evaluation that ran out of fuel.
+* Inserting or deleting a row or column moves formula references,
+  formats, validation rules, merges and charts with the cells; a
+  reference to a deleted cell becomes `#REF!`.
+* Ctrl+Z / Ctrl+Y undo and redo (100 levels), including row and
+  column edits, merges, validation rules and column widths.
+* Ctrl+C copies the selected cell's source; Ctrl+V puts the clipboard
+  in the formula bar.
+* Ctrl+S saves the document; Ctrl+O reopens it from disk, asking
+  first when there are unsaved changes.  A dirty workbook is written
+  to `<file>.autosave` every 30 seconds and offered for recovery on
+  the next launch.
+* The save file is text: `V=4`, workbook settings and metadata as
+  directive lines, then one block of `col,row,source` lines per sheet.
 
 ## License
 

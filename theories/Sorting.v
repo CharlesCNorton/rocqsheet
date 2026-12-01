@@ -1,6 +1,7 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
 From Stdlib Require Import List Bool BinInt Lia Permutation.
 From Corelib Require Import PrimInt63.
+From Crane Require Extraction.
 From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Rocqsheet Require Import Rocqsheet.
 Import ListNotations.
@@ -27,6 +28,12 @@ Fixpoint swap_rows_aux (fuel : nat) (src acc : Sheet) (a b col : int) : Sheet :=
 
 Definition swap_rows (s : Sheet) (a b : int) : Sheet :=
   swap_rows_aux 300 s s a b 0.
+
+(* The extraction swaps the two rows in place in one copy of the
+   sheet. *)
+Crane Extract Inlined Constant swap_rows =>
+  "::sheet_helpers::swap_rows(%a0, %a1, %a2, ::Rocqsheet::NUM_COLS)"
+  From "sheet_helpers.h".
 
 (* Swapping the same row with itself leaves the sheet unchanged at
    any specific cell that's read after the swap (smoke test). *)

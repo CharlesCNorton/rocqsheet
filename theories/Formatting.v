@@ -53,9 +53,23 @@ Proof.
   rewrite cellref_eqb_refl. reflexivity.
 Qed.
 
-(* Formatting never affects eval_cell because eval_cell does not
-   take a FormatMap as input. *)
-Theorem format_does_not_affect_eval :
-  forall (fm : FormatMap) s r fuel,
-    eval_cell fuel s r = eval_cell fuel s r.
-Proof. reflexivity. Qed.
+(* Setting one cell's format leaves every other cell's format alone. *)
+Theorem put_format_other :
+  forall fm r r' f,
+    cellref_eqb r' r = false ->
+    lookup_format (put_format fm r f) r' = lookup_format fm r'.
+Proof.
+  intros fm r r' f Hne. unfold put_format. simpl. rewrite Hne.
+  induction fm as [|[r0 f0] rest IH]; simpl; [reflexivity|].
+  destruct (cellref_eqb r r0) eqn:E.
+  - apply cellref_eqb_sound in E. subst r0. rewrite Hne. exact IH.
+  - simpl. destruct (cellref_eqb r' r0); [reflexivity | exact IH].
+Qed.
+
+Theorem remove_then_lookup_format :
+  forall fm r, lookup_format (remove_format fm r) r = default_format.
+Proof.
+  induction fm as [|[r0 f0] rest IH]; intros r; simpl; [reflexivity|].
+  destruct (cellref_eqb r r0) eqn:E; [apply IH|].
+  simpl. rewrite E. apply IH.
+Qed.

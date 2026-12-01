@@ -1,7 +1,6 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
-(* Formula-aware insert/delete row helpers.  These wrap the
-   data-level operations from [Shift.v] with formula reference
-   shifting so that references in formulas track the row movement. *)
+(* Inserting and then deleting the same row or column gives back the
+   cells it moved and the references that pointed at them. *)
 
 From Stdlib Require Import List BinInt.
 From Corelib Require Import PrimInt63.
@@ -12,31 +11,43 @@ Import Rocqsheet.
 
 Open Scope int63.
 
-(* Conditional shift on a single ref: shift the row by dr if the
-   ref's row is at or above the threshold, otherwise leave it. *)
-Definition shift_ref_if_above (threshold dr : int) (r : CellRef)
-    : CellRef :=
-  if PrimInt63.leb threshold (ref_row r)
-  then mkRef (ref_col r) (PrimInt63.add (ref_row r) dr)
-  else r.
+Theorem delete_after_insert_row_restores_smoke :
+  let s := set_cell (set_cell new_sheet (mkRef 0 3%uint63) (CLit 5%Z))
+                    (mkRef 2%uint63 9%uint63) (CLit 6%Z) in
+  let s' := delete_row (insert_row s 4%uint63) 4%uint63 in
+  get_cell s' (mkRef 0 3%uint63) = CLit 5%Z
+  /\ get_cell s' (mkRef 2%uint63 9%uint63) = CLit 6%Z
+  /\ get_cell s' (mkRef 2%uint63 10%uint63) = CEmpty.
+Proof. vm_compute. repeat split; reflexivity. Qed.
 
-Theorem shift_if_above_below : forall r,
-  shift_ref_if_above 5 1 (mkRef (ref_col r) 3%uint63)
-  = mkRef (ref_col r) 3%uint63.
-Proof. intros. unfold shift_ref_if_above. reflexivity. Qed.
+Theorem delete_after_insert_col_restores_smoke :
+  let s := set_cell (set_cell new_sheet (mkRef 1%uint63 0) (CLit 5%Z))
+                    (mkRef 7%uint63 2%uint63) (CLit 6%Z) in
+  let s' := delete_col (insert_col s 3%uint63) 3%uint63 in
+  get_cell s' (mkRef 1%uint63 0) = CLit 5%Z
+  /\ get_cell s' (mkRef 7%uint63 2%uint63) = CLit 6%Z.
+Proof. vm_compute. split; reflexivity. Qed.
 
-Theorem shift_if_above_at_threshold_smoke :
-  shift_ref_if_above 5 1 (mkRef 0 5%uint63) = mkRef 0 6%uint63.
-Proof. vm_compute. reflexivity. Qed.
-
-Theorem shift_if_above_above_smoke :
-  shift_ref_if_above 5 1 (mkRef 0 7%uint63) = mkRef 0 8%uint63.
-Proof. vm_compute. reflexivity. Qed.
-
-(* Insert ∘ delete at the same row recovers the data structure
-   when the deleted row was empty.  Smoke at concrete coords. *)
 Theorem insert_after_delete_recovers_smoke :
   let s := set_cell new_sheet (mkRef 0 7%uint63) (CLit 99%Z) in
   let s' := insert_row (delete_row s 5%uint63) 5%uint63 in
   get_cell s' (mkRef 0 7%uint63) = CLit 99%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem ref_insert_then_delete_restores_smoke :
+  let r := mkRef 4%uint63 12%uint63 in
+  match ge_map_ref (mkGridEdit true true 3%uint63) r with
+  | Some r' => ge_map_ref (mkGridEdit true false 3%uint63) r' = Some r
+  | None => False
+  end.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem range_insert_then_delete_restores_smoke :
+  let tl := mkRef 0 2%uint63 in
+  let br := mkRef 3%uint63 8%uint63 in
+  match ge_map_range (mkGridEdit false true 1%uint63) tl br with
+  | Some (tl', br') =>
+    ge_map_range (mkGridEdit false false 1%uint63) tl' br' = Some (tl, br)
+  | None => False
+  end.
 Proof. vm_compute. reflexivity. Qed.

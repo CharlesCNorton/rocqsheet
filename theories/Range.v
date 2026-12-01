@@ -36,8 +36,8 @@ Lemma range_rows_inverted_aux : forall lc hc lr hr fuel,
   range_rows lc hc lr hr fuel = [].
 Proof.
   intros lc hc lr hr fuel Hinv.
-  destruct fuel; simpl; [reflexivity|].
-  rewrite Hinv. reflexivity.
+  destruct fuel; [reflexivity|].
+  cbn [range_rows]. rewrite Hinv. reflexivity.
 Qed.
 
 Theorem range_inverted_rows : forall lo hi,

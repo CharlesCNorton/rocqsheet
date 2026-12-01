@@ -62,18 +62,66 @@ Inductive imguiE : Type -> Type :=
   | ENextWindowInitialPosSize : Z -> Z -> Z -> Z -> imguiE unit
   | EFileRead         : PrimString.string -> imguiE (PrimString.string * bool)
   | EFileWrite        : PrimString.string -> PrimString.string -> imguiE bool
+  (* Atomic save: write content to [path].tmp, fsync, then rename to
+     [path].  Rotates [path].bak.1 ... [path].bak.3 before the rename
+     so the last three save snapshots survive a midpoint crash.
+     Returns [true] on success. *)
+  | EFileSaveAtomic   : PrimString.string -> PrimString.string -> imguiE bool
+  (* Lock document [path] for this process through an advisory lock on
+     the side file [path].lock, so the document itself is never created
+     or renamed by locking.  Returns [true] when this process holds the
+     lock (already or now) and [false] when another process does. *)
+  | EFileLock         : PrimString.string -> imguiE bool
+  (* Maintain a per-user "Open Recent" file at
+     ~/.config/rocqsheet/recent.  [ERecentRecord p] prepends [p],
+     dedupes, caps the list at 10, atomically rewrites the file.
+     [ERecentList] returns the current list (newest first). *)
+  | ERecentRecord     : PrimString.string -> imguiE unit
+  | ERecentList       : imguiE (list PrimString.string)
+  (* Reusable modal framework.  Popup visibility and the
+     text-input buffers live C++-side in modal_helpers; the tree sees
+     each modal as an effect reporting the user's committed answer.
+     [EModalOpen id] arms the popup named [id]. *)
+  | EModalOpen        : PrimString.string -> imguiE unit
+  (* Render a confirm modal (id, message).  Returns 0 while pending
+     or closed, 1 on the OK frame, 2 on the Cancel frame. *)
+  | EModalConfirm     : PrimString.string -> PrimString.string -> imguiE Z
+  (* Render the Find / Replace modal.  Returns
+     (done, (find_text, replace_text)); [done] is true exactly on
+     the frame Replace All is clicked. *)
+  | EModalFindReplace : imguiE (bool * (PrimString.string * PrimString.string))
+  (* Three-button confirm (id, message, b1, b2, b3).
+     Returns 0 while pending or closed, 1 / 2 / 3 on a button frame. *)
+  | EModalConfirm3    : PrimString.string -> PrimString.string ->
+                        PrimString.string -> PrimString.string ->
+                        PrimString.string -> imguiE Z
+  (* Sheet-rename (and future single-field) prompt: returns
+     (done, text) where done is true exactly on the OK frame. *)
+  | EModalTextPrompt  : PrimString.string -> PrimString.string ->
+                        imguiE (bool * PrimString.string)
+  (* True at most once per 30-second window (C++ monotonic
+     clock); gates the autosave write. *)
+  | EAutosaveDue      : imguiE bool
+  (* True when file [a] exists and is newer than file [b]
+     (or [b] is missing). *)
+  | EFileNewer        : PrimString.string -> PrimString.string -> imguiE bool
+  | EFileDelete       : PrimString.string -> imguiE unit
+  (* Drive glfwSetWindowShouldClose, to cancel a close while
+     the save-confirm modal runs and to re-request it afterwards. *)
+  | ESetShouldClose   : bool -> imguiE unit
   | EClipboardGet     : imguiE PrimString.string
   | EClipboardSet     : PrimString.string -> imguiE unit
   | ECtrlKeyPressed   : PrimString.string -> imguiE bool
   | ECtrlShiftKeyPressed : PrimString.string -> imguiE bool
   | EKeyPressed       : PrimString.string -> imguiE bool
+  | ECtrlArrowPressed : PrimString.string -> imguiE bool
   | ESameLine         : imguiE unit
   | EFbarRefLabel     : PrimString.string -> imguiE unit
   (* Renders a tab bar.  [names] supplies the per-tab labels; the tab
-     count is the list length.  Returns the active tab index (the one
-     whose body is currently displayed by ImGui).  [current] is supplied
-     for future programmatic switching but is not yet honoured by the
-     helper. *)
+     count is the list length.  Returns the selected tab index.  When
+     [current] differs from the index the helper returned the frame
+     before, the workbook switched sheets on its own (a load, say), and
+     the helper selects tab [current]. *)
   | ETabBarSelect     : PrimString.string -> list PrimString.string ->
                         int -> imguiE int
   (* Inline chart drawing.  [kind] is encoded as Z (0=line, 1=bar,
@@ -85,7 +133,20 @@ Inductive imguiE : Type -> Type :=
      never needs to know the spreadsheet's [Cell] layout.  Returns
      [true] on successful write. *)
   | EPdfEmit          : list (list (Z * Z * PrimString.string))
-                        -> PrimString.string -> imguiE bool.
+                        -> PrimString.string -> imguiE bool
+  (* Release this process's lock on document [path]. *)
+  | EFileUnlock       : PrimString.string -> imguiE unit
+  (* The status-bar text cached for revision [rev]: (true, text) when
+     the cache holds that revision, (false, "") otherwise. *)
+  | EStatusLookup     : Z -> imguiE (bool * PrimString.string)
+  | EStatusStore      : Z -> PrimString.string -> imguiE unit
+  (* True while a text field (the formula bar or a prompt) has the
+     keyboard, so key presses belong to it. *)
+  | EWantTextInput    : imguiE bool
+  (* The file an Open is waiting on while the unsaved-changes prompt
+     is up. *)
+  | EPendingOpenSet   : PrimString.string -> imguiE unit
+  | EPendingOpenGet   : imguiE PrimString.string.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -151,6 +212,34 @@ Definition file_read (path : PrimString.string)
   : itree imguiE (PrimString.string * bool) := trigger (EFileRead path).
 Definition file_write (path : PrimString.string) (content : PrimString.string)
   : itree imguiE bool := trigger (EFileWrite path content).
+Definition file_save_atomic (path : PrimString.string) (content : PrimString.string)
+  : itree imguiE bool := trigger (EFileSaveAtomic path content).
+Definition file_lock (path : PrimString.string) : itree imguiE bool :=
+  trigger (EFileLock path).
+Definition recent_record (path : PrimString.string) : itree imguiE unit :=
+  trigger (ERecentRecord path).
+Definition recent_list : itree imguiE (list PrimString.string) :=
+  trigger ERecentList.
+Definition modal_open (id : PrimString.string) : itree imguiE unit :=
+  trigger (EModalOpen id).
+Definition modal_confirm (id msg : PrimString.string) : itree imguiE Z :=
+  trigger (EModalConfirm id msg).
+Definition modal_find_replace
+  : itree imguiE (bool * (PrimString.string * PrimString.string)) :=
+  trigger EModalFindReplace.
+Definition modal_confirm3 (id msg b1 b2 b3 : PrimString.string)
+  : itree imguiE Z :=
+  trigger (EModalConfirm3 id msg b1 b2 b3).
+Definition modal_text_prompt (id label : PrimString.string)
+  : itree imguiE (bool * PrimString.string) :=
+  trigger (EModalTextPrompt id label).
+Definition autosave_due : itree imguiE bool := trigger EAutosaveDue.
+Definition file_newer (a b : PrimString.string) : itree imguiE bool :=
+  trigger (EFileNewer a b).
+Definition file_delete (path : PrimString.string) : itree imguiE unit :=
+  trigger (EFileDelete path).
+Definition set_should_close (v : bool) : itree imguiE unit :=
+  trigger (ESetShouldClose v).
 Definition clipboard_get : itree imguiE PrimString.string :=
   trigger EClipboardGet.
 Definition clipboard_set (s : PrimString.string) : itree imguiE unit :=
@@ -161,6 +250,8 @@ Definition ctrl_shift_key_pressed (k : PrimString.string)
   : itree imguiE bool := trigger (ECtrlShiftKeyPressed k).
 Definition key_pressed (k : PrimString.string) : itree imguiE bool :=
   trigger (EKeyPressed k).
+Definition ctrl_arrow_pressed (k : PrimString.string) : itree imguiE bool :=
+  trigger (ECtrlArrowPressed k).
 Definition imgui_same_line : itree imguiE unit := trigger ESameLine.
 Definition fbar_ref_label (s : PrimString.string) : itree imguiE unit :=
   trigger (EFbarRefLabel s).
@@ -174,6 +265,17 @@ Definition imgui_chart_render (kind : Z) (values : list Z)
 Definition imgui_pdf_emit (pages : list (list (Z * Z * PrimString.string)))
                           (path : PrimString.string)
   : itree imguiE bool := trigger (EPdfEmit pages path).
+Definition file_unlock (path : PrimString.string) : itree imguiE unit :=
+  trigger (EFileUnlock path).
+Definition status_lookup (rev : Z)
+  : itree imguiE (bool * PrimString.string) := trigger (EStatusLookup rev).
+Definition status_store (rev : Z) (text : PrimString.string)
+  : itree imguiE unit := trigger (EStatusStore rev text).
+Definition want_text_input : itree imguiE bool := trigger EWantTextInput.
+Definition pending_open_set (path : PrimString.string) : itree imguiE unit :=
+  trigger (EPendingOpenSet path).
+Definition pending_open_get : itree imguiE PrimString.string :=
+  trigger EPendingOpenGet.
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -221,17 +323,38 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::next_window_initial_pos_size(%a0, %a1, %a2, %a3)"
     "imgui_helpers::file_read(%a0)"
     "imgui_helpers::file_write(%a0, %a1)"
+    "imgui_helpers::file_save_atomic(%a0, %a1)"
+    "imgui_helpers::file_lock(%a0)"
+    "recent_helpers::record(%a0)"
+    "recent_helpers::list()"
+    "modal_helpers::open(%a0)"
+    "modal_helpers::confirm(%a0, %a1)"
+    "modal_helpers::find_replace()"
+    "modal_helpers::confirm3(%a0, %a1, %a2, %a3, %a4)"
+    "modal_helpers::text_prompt(%a0, %a1)"
+    "autosave_helpers::due()"
+    "autosave_helpers::newer(%a0, %a1)"
+    "autosave_helpers::remove_file(%a0)"
+    "imgui_helpers::set_should_close(%a0)"
     "imgui_helpers::clipboard_get()"
     "imgui_helpers::clipboard_set(%a0)"
     "imgui_helpers::ctrl_key_pressed(%a0)"
     "imgui_helpers::ctrl_shift_key_pressed(%a0)"
     "imgui_helpers::key_pressed(%a0)"
+    "imgui_helpers::ctrl_arrow_pressed(%a0)"
     "imgui_helpers::same_line()"
     "imgui_helpers::fbar_ref_label(%a0)"
     "imgui_helpers::tab_bar_select(%a0, %a1, %a2)"
     "chart_helpers::chart_render(%a0, %a1, %a2)"
-    "pdf_helpers::emit_pdf(%a0, %a1)" ]
-  From "imgui_helpers.h".
+    "pdf_helpers::emit_pdf(%a0, %a1)"
+    "imgui_helpers::file_unlock(%a0)"
+    "imgui_helpers::status_lookup(%a0)"
+    "imgui_helpers::status_store(%a0, %a1)"
+    "imgui_helpers::want_text_input()"
+    "modal_helpers::pending_open_set(%a0)"
+    "modal_helpers::pending_open_get()" ]
+  From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
+       "autosave_helpers.h".
 
 Crane Extract Inlined Constant glfw_should_close =>
   "imgui_helpers::should_close()" From "imgui_helpers.h".
@@ -303,6 +426,33 @@ Crane Extract Inlined Constant file_read =>
   "imgui_helpers::file_read(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant file_write =>
   "imgui_helpers::file_write(%a0, %a1)" From "imgui_helpers.h".
+Crane Extract Inlined Constant file_save_atomic =>
+  "imgui_helpers::file_save_atomic(%a0, %a1)" From "imgui_helpers.h".
+Crane Extract Inlined Constant file_lock =>
+  "imgui_helpers::file_lock(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant recent_record =>
+  "recent_helpers::record(%a0)" From "recent_helpers.h".
+Crane Extract Inlined Constant recent_list =>
+  "recent_helpers::list()" From "recent_helpers.h".
+Crane Extract Inlined Constant modal_open =>
+  "modal_helpers::open(%a0)" From "modal_helpers.h".
+Crane Extract Inlined Constant modal_confirm =>
+  "modal_helpers::confirm(%a0, %a1)" From "modal_helpers.h".
+Crane Extract Inlined Constant modal_find_replace =>
+  "modal_helpers::find_replace()" From "modal_helpers.h".
+Crane Extract Inlined Constant modal_confirm3 =>
+  "modal_helpers::confirm3(%a0, %a1, %a2, %a3, %a4)"
+  From "modal_helpers.h".
+Crane Extract Inlined Constant modal_text_prompt =>
+  "modal_helpers::text_prompt(%a0, %a1)" From "modal_helpers.h".
+Crane Extract Inlined Constant autosave_due =>
+  "autosave_helpers::due()" From "autosave_helpers.h".
+Crane Extract Inlined Constant file_newer =>
+  "autosave_helpers::newer(%a0, %a1)" From "autosave_helpers.h".
+Crane Extract Inlined Constant file_delete =>
+  "autosave_helpers::remove_file(%a0)" From "autosave_helpers.h".
+Crane Extract Inlined Constant set_should_close =>
+  "imgui_helpers::set_should_close(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant clipboard_get =>
   "imgui_helpers::clipboard_get()" From "imgui_helpers.h".
 Crane Extract Inlined Constant clipboard_set =>
@@ -313,6 +463,8 @@ Crane Extract Inlined Constant ctrl_shift_key_pressed =>
   "imgui_helpers::ctrl_shift_key_pressed(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant key_pressed =>
   "imgui_helpers::key_pressed(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant ctrl_arrow_pressed =>
+  "imgui_helpers::ctrl_arrow_pressed(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant imgui_same_line =>
   "imgui_helpers::same_line()" From "imgui_helpers.h".
 Crane Extract Inlined Constant fbar_ref_label =>
@@ -323,3 +475,15 @@ Crane Extract Inlined Constant imgui_chart_render =>
   "chart_helpers::chart_render(%a0, %a1, %a2)" From "imgui_helpers.h".
 Crane Extract Inlined Constant imgui_pdf_emit =>
   "pdf_helpers::emit_pdf(%a0, %a1)" From "imgui_helpers.h".
+Crane Extract Inlined Constant file_unlock =>
+  "imgui_helpers::file_unlock(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant status_lookup =>
+  "imgui_helpers::status_lookup(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant status_store =>
+  "imgui_helpers::status_store(%a0, %a1)" From "imgui_helpers.h".
+Crane Extract Inlined Constant want_text_input =>
+  "imgui_helpers::want_text_input()" From "imgui_helpers.h".
+Crane Extract Inlined Constant pending_open_set =>
+  "modal_helpers::pending_open_set(%a0)" From "modal_helpers.h".
+Crane Extract Inlined Constant pending_open_get =>
+  "modal_helpers::pending_open_get()" From "modal_helpers.h".

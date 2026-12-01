@@ -1,67 +1,122 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
-(* HTML export: emit the active sheet as a [<table>]-based document
-   with inline CSS for the per-cell formats.  Pure-text builder; the
-   write to disk goes through [file_save_atomic]. *)
+(* HTML export: the active sheet's used rectangle as a [<table>]-based
+   document.  Each cell shows the text the grid shows, with number
+   formats applied and merged cells read through their top-left cell,
+   and carries its bold, colour, border and alignment as inline CSS.
+   The write to disk goes through [file_save_atomic]. *)
 
 From Corelib Require Import PrimString PrimInt63.
 From Stdlib Require Import List BinInt.
 From Stdlib.Numbers.Cyclic.Int63 Require Import Uint63.
+From Crane Require Extraction.
 From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Rocqsheet Require Import Rocqsheet.
+From Rocqsheet Require Import Formatting.
+From Rocqsheet Require Import NumberFormat.
+From Rocqsheet Require Import State.
+From Rocqsheet Require Import Csv.
 Import ListNotations.
 Import Rocqsheet.
 
+Open Scope int63_scope.
 Local Open Scope pstring_scope.
 
-Axiom string_of_z : Z -> PrimString.string.
-Axiom newline : PrimString.string.
-
-(* HTML-entity escape a single byte.  Strings going into [<td>] need
-   the standard four HTML entities (lt, gt, amp, quot) substituted
-   for their literal counterparts. *)
+(* HTML-entity escaping for text placed in a [<td>]: the less-than,
+   greater-than, ampersand and double-quote characters become
+   entities. *)
 Axiom html_escape : PrimString.string -> PrimString.string.
 Crane Extract Inlined Constant html_escape =>
   "::html_helpers::escape(%a0)"
   From "html_helpers.h".
 
-Definition cell_to_html (c : Cell) : PrimString.string :=
-  match c with
-  | CEmpty    => ""
-  | CLit n    => html_escape (string_of_z n)
-  | CFloat _  => ""
-  | CStr s    => html_escape s
-  | CBool b   => if b then "true" else "false"
-  | CForm _   => ""
-  | CDate d   => date_to_string d
+Definition hex_digit (n : Z) : PrimString.string :=
+  PrimString.make 1
+    (Uint63.of_Z (if Z.ltb n 10%Z then Z.add 48%Z n else Z.add 87%Z n)).
+
+Definition hex2 (n : Z) : PrimString.string :=
+  PrimString.cat (hex_digit (Z.div n 16%Z)) (hex_digit (Z.modulo n 16%Z)).
+
+(* "#rrggbb" for a packed 0xRRGGBB colour. *)
+Definition css_color (rgb : Z) : PrimString.string :=
+  PrimString.cat "#"
+    (PrimString.cat (hex2 (Z.modulo (Z.div rgb 65536%Z) 256%Z))
+      (PrimString.cat (hex2 (Z.modulo (Z.div rgb 256%Z) 256%Z))
+                      (hex2 (Z.modulo rgb 256%Z)))).
+
+Theorem css_color_red : css_color 16711680%Z = "#ff0000".
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem css_color_mixed : css_color 1194684%Z = "#123abc".
+Proof. vm_compute. reflexivity. Qed.
+
+(* The inline CSS of a format; empty for the default format.  Colour 0
+   is the default text colour, as in the grid. *)
+Definition cell_style (f : CellFormat) : PrimString.string :=
+  let bold := if fmt_bold f then "font-weight:bold;" else "" in
+  let color :=
+    if Z.eqb (fmt_color_rgb f) 0%Z then ""
+    else PrimString.cat "color:"
+           (PrimString.cat (css_color (fmt_color_rgb f)) ";") in
+  let border := if fmt_border f then "border:2px solid #000;" else "" in
+  let align :=
+    match fmt_align f with
+    | AlignLeft => ""
+    | AlignCenter => "text-align:center;"
+    | AlignRight => "text-align:right;"
+    end in
+  PrimString.cat bold (PrimString.cat color (PrimString.cat border align)).
+
+Theorem cell_style_default : cell_style default_format = "".
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem cell_style_smoke :
+  cell_style (mkFormat true 16711680%Z false AlignRight NFInteger)
+  = "font-weight:bold;color:#ff0000;text-align:right;".
+Proof. vm_compute. reflexivity. Qed.
+
+(* One [<td>]: the cell's display text, with errors in red. *)
+Definition html_cell (ls : loop_state) (r : CellRef) : PrimString.string :=
+  let '(txt, is_err) :=
+    cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
+                 (ls_formats ls) r in
+  let style :=
+    PrimString.cat (cell_style (lookup_format (ls_formats ls) r))
+                   (if is_err then "color:#dc5050;" else "") in
+  let open_tag :=
+    if PrimInt63.eqb (PrimString.length style) 0 then "<td>"
+    else PrimString.cat "<td style='" (PrimString.cat style "'>") in
+  PrimString.cat open_tag (PrimString.cat (html_escape txt) "</td>").
+
+(* Columns [c] to [cols - 1] of row [r]. *)
+Fixpoint html_row (ls : loop_state) (r c cols : int) (fuel : nat)
+    (acc : PrimString.string) : PrimString.string :=
+  match fuel with
+  | O => acc
+  | S fuel' =>
+    if PrimInt63.leb cols c then acc
+    else
+      html_row ls r (PrimInt63.add c 1) cols fuel'
+        (PrimString.cat acc (html_cell ls (mkRef c r)))
   end.
 
-Fixpoint row_to_html (s : Sheet) (row col : nat) (count : nat)
-  : PrimString.string :=
-  match count with
-  | O => ""
-  | S count' =>
-    let r := mkRef (Uint63.of_Z (Z.of_nat col)) (Uint63.of_Z (Z.of_nat row)) in
-    let v := cell_to_html (get_cell s r) in
-    PrimString.cat "<td>"
-      (PrimString.cat v
-        (PrimString.cat "</td>" (row_to_html s row (S col) count')))
-  end.
-
-Fixpoint sheet_to_html_rows (s : Sheet) (row : nat) (count : nat)
-                            (num_cols : nat) : PrimString.string :=
-  match count with
-  | O => ""
-  | S count' =>
-    PrimString.cat "<tr>"
-      (PrimString.cat (row_to_html s row 0 num_cols)
-        (PrimString.cat "</tr>"
-          (PrimString.cat newline
-            (sheet_to_html_rows s (S row) count' num_cols))))
+(* Rows [r] to [rows - 1], one [<tr>] each. *)
+Fixpoint html_rows (ls : loop_state) (r rows cols : int) (fuel : nat)
+    (acc : PrimString.string) : PrimString.string :=
+  match fuel with
+  | O => acc
+  | S fuel' =>
+    if PrimInt63.leb rows r then acc
+    else
+      html_rows ls (PrimInt63.add r 1) rows cols fuel'
+        (PrimString.cat acc
+          (PrimString.cat "<tr>"
+            (PrimString.cat (html_row ls r 0 cols 300 "")
+              (PrimString.cat "</tr>" newline_str))))
   end.
 
 Definition html_preamble : PrimString.string :=
   PrimString.cat
-    "<!doctype html><html><head><style>"
+    "<!doctype html><html><head><meta charset='utf-8'><style>"
     (PrimString.cat
       "table{border-collapse:collapse}"
       (PrimString.cat
@@ -71,9 +126,8 @@ Definition html_preamble : PrimString.string :=
 Definition html_epilogue : PrimString.string :=
   "</table></body></html>".
 
-(* HTML representation of the sheet, 260 cols x 200 rows.  Cells whose
-   evaluated value is empty are emitted as <td></td> so the table
-   shape is preserved for downstream styling. *)
-Definition to_html (s : Sheet) : PrimString.string :=
+(* The used rectangle of the active sheet as an HTML document. *)
+Definition to_html (ls : loop_state) : PrimString.string :=
+  let '(rows, cols) := used_extent (ls_sheet ls) in
   PrimString.cat html_preamble
-    (PrimString.cat (sheet_to_html_rows s 0 200 260) html_epilogue).
+    (PrimString.cat (html_rows ls 0 rows cols 300 "") html_epilogue).

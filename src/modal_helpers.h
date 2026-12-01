@@ -35,6 +35,18 @@ inline void open(const std::string& id) {
   g_pending_open = id;
 }
 
+// The file an Open is waiting on while the "Open file" prompt asks
+// about unsaved changes.
+inline std::string g_pending_open_path;
+
+inline void pending_open_set(const std::string& path) {
+  g_pending_open_path = path;
+}
+
+inline std::string pending_open_get() {
+  return g_pending_open_path;
+}
+
 inline void consume_pending(const char* id) {
   if (g_pending_open == id) {
     ImGui::OpenPopup(id);

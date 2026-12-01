@@ -99,12 +99,7 @@ Proof.
   - simpl in Hval. contradiction.
   - destruct (eval_expr (S fuel') visited s a) as [z|f|s'|b| |] eqn:E;
       simpl in Hval; try contradiction.
-    change (eval_expr (S (S fuel')) visited s (EDiv a (EInt 0%Z))) with
-      (combine_bin
-         (fun va vb : Z => if Z.eqb vb 0%Z then EErr else EVal (Z.div va vb))
-         (eval_expr (S fuel') visited s a)
-         (eval_expr (S fuel') visited s (EInt 0%Z))).
-    rewrite E. reflexivity.
+    rewrite eval_div_unfold, E. reflexivity.
 Qed.
 
 (* Smoke: closed-form witness that EClassDivZero is sound. *)

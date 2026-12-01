@@ -6,7 +6,8 @@
 #                    rocqsheet.{h,cpp} into src/generated/.
 #   make          -- extract, configure cmake, and build the binary.
 #   make run      -- build and launch.
-#   make test     -- build, then run the parser and kernel tests.
+#   make test     -- build, check every theory, then run the C++ tests
+#                    and the headless smoke test.
 #   make clean    -- nuke generated files and the cmake build dir.
 #
 # All steps are file-dependency-driven: re-running the same target
@@ -41,16 +42,26 @@ check-crane:
 $(THEORY_VO): $(THEORY_SRC) theories/dune dune-project | check-crane
 	dune build theories/RocqsheetMain.vo
 
-# Generated header/source regen when the theory rebuilds.
+# Generated header/source regen when the theory rebuilds.  A file is
+# copied only when its content changed, so a theory edit that leaves
+# the extraction as it was recompiles no C++.
 $(GEN_FILES): $(THEORY_VO)
 	@mkdir -p $(GEN_DIR)
-	cp $(THEORY_DIR)/rocqsheet.h $(THEORY_DIR)/rocqsheet.cpp $(GEN_DIR)/
+	@for f in rocqsheet.h rocqsheet.cpp; do \
+	  if ! cmp -s $(THEORY_DIR)/$$f $(GEN_DIR)/$$f; then \
+	    echo "cp $(THEORY_DIR)/$$f $(GEN_DIR)/"; \
+	    cp $(THEORY_DIR)/$$f $(GEN_DIR)/ || exit 1; \
+	  fi; \
+	done
 
 extract: $(GEN_FILES)
 
-# Reconfigure cmake when CMakeLists or generated files change.
+# Reconfigure cmake when CMakeLists or generated files change.  A
+# configure that changes nothing leaves CMakeCache.txt's time alone,
+# so the touch marks the cache current.
 $(CMAKE_TAG): src/CMakeLists.txt $(GEN_FILES)
 	cmake -S src -B $(CMAKE_DIR) -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release
+	@touch $@
 
 configure: $(CMAKE_TAG)
 

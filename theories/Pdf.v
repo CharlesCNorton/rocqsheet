@@ -29,7 +29,7 @@ Definition append_page (d : PdfDoc) (p : PdfPage) : PdfDoc := d ++ [p].
 Theorem append_page_count : forall d p,
   List.length (append_page d p) = S (List.length d).
 Proof.
-  intros. unfold append_page. rewrite List.app_length. simpl.
+  intros. unfold append_page. rewrite List.length_app. simpl.
   induction (List.length d); simpl; [reflexivity|f_equal; assumption].
 Qed.
 

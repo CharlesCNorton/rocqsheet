@@ -10,12 +10,19 @@
 #ifndef INCLUDED_NUMBER_FORMAT_HELPERS
 #define INCLUDED_NUMBER_FORMAT_HELPERS
 
+#include "float_text_helpers.h"
+
+#include <cmath>
 #include <cstdint>
 #include <sstream>
 #include <string>
 #include <variant>
 
 namespace number_format_helpers {
+
+// Day counts beyond this many days from the epoch (about 270 million
+// years) are shown as numbers rather than as calendar dates.
+constexpr int64_t kMaxDateDays = 100000000000LL;
 
 // Floored division/modulo matching Coq's Z.div / Z.modulo, so the
 // date rendering below mirrors the proven [days_to_date] exactly.
@@ -65,6 +72,9 @@ inline std::string format_z(int64_t value, const NumFormat& fmt) {
     return std::to_string(value);
   }
   if (std::holds_alternative<Date>(fmt.v())) {
+    if (value < -kMaxDateDays || value > kMaxDateDays) {
+      return std::to_string(value);
+    }
     return format_days_as_date(value);
   }
   if (std::holds_alternative<Decimal>(fmt.v())) {
@@ -78,26 +88,21 @@ inline std::string format_z(int64_t value, const NumFormat& fmt) {
     }
     return oss.str();
   }
+  // Currency and percent work on the decimal text, so no value
+  // overflows: the sign moves in front of the $, and a percentage is
+  // the digits followed by two zeros.
+  const std::string digits = std::to_string(value);
   if (std::holds_alternative<Currency>(fmt.v())) {
-    std::ostringstream oss;
-    if (value < 0) {
-      oss << "-$" << -value;
-    } else {
-      oss << "$" << value;
-    }
-    return oss.str();
+    return value < 0 ? "-$" + digits.substr(1) : "$" + digits;
   }
   if (std::holds_alternative<Percent>(fmt.v())) {
-    std::ostringstream oss;
-    oss << (value * 100) << "%";
-    return oss.str();
+    return (value == 0 ? digits : digits + "00") + "%";
   }
-  return std::to_string(value);
+  return digits;
 }
 
 template <typename NumFormat>
 inline std::string format_float(double value, const NumFormat& fmt) {
-  using Integer  = typename NumFormat::NFInteger;
   using Decimal  = typename NumFormat::NFDecimal;
   using Currency = typename NumFormat::NFCurrency;
   using Percent  = typename NumFormat::NFPercent;
@@ -105,6 +110,10 @@ inline std::string format_float(double value, const NumFormat& fmt) {
 
   if (std::holds_alternative<Date>(fmt.v())) {
     // A float under a date format truncates to whole epoch days.
+    if (!std::isfinite(value) || value < -static_cast<double>(kMaxDateDays) ||
+        value > static_cast<double>(kMaxDateDays)) {
+      return float_text_helpers::to_literal(value);
+    }
     return format_days_as_date(static_cast<int64_t>(value));
   }
   if (std::holds_alternative<Decimal>(fmt.v())) {
@@ -134,11 +143,9 @@ inline std::string format_float(double value, const NumFormat& fmt) {
     oss << (value * 100.0) << "%";
     return oss.str();
   }
-  // Integer / fallback for floats: just stringify.
-  if (std::holds_alternative<Integer>(fmt.v())) {
-    return std::to_string(value);
-  }
-  return std::to_string(value);
+  // The default format shows a float as the shortest text that reads
+  // back as the same value, which is also what the formula bar shows.
+  return float_text_helpers::to_literal(value);
 }
 
 }  // namespace number_format_helpers

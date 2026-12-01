@@ -1,6 +1,9 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
-(* Pure editing operators on [loop_state]: commit, undo/redo/clear,
-   sheet-switch, row insert/delete/swap, find/replace, merge. *)
+(* Pure editing operators on [loop_state]: commit, undo / redo / clear,
+   sheet switch, row and column insert / delete / swap, find / replace,
+   merge, validation, column width, freeze and reseed.  An edit of the
+   document pushes a snapshot of everything undo restores, clears the
+   redo stack, marks the workbook dirty and advances [ls_rev]. *)
 
 From Corelib Require Import PrimString PrimInt63.
 From Stdlib Require Import List BinInt.
@@ -14,9 +17,9 @@ From Rocqsheet Require Import NumberFormat.
 From Rocqsheet Require Import Charts.
 From Rocqsheet Require Import Merges.
 From Rocqsheet Require Import FindReplace.
-From Rocqsheet Require Import InsertDelete.
 From Rocqsheet Require Import Sorting.
 From Rocqsheet Require Import Shift.
+From Rocqsheet Require Import Validation.
 From Rocqsheet Require Import State.
 Import ListNotations.
 Import Rocqsheet.
@@ -24,131 +27,176 @@ Import Rocqsheet.
 Open Scope int63_scope.
 Local Open Scope pstring_scope.
 
-(* Inspect leading character.  Empty string returns 0. *)
-Definition first_char_int (s : PrimString.string) : int :=
-  if PrimInt63.ltb 0 (PrimString.length s)
-  then char_to_int (PrimString.get s 0)
-  else 0.
+(* ----- Document snapshots ----------------------------------------- *)
+(* An [undo_entry] doubles as the value of every field an edit can
+   change; [restore] installs one. *)
 
-(* Skip the leading '=' (and any whitespace before it).  Used to feed
-   the formula portion of "=A1+B1" into [parse_formula]. *)
-Definition strip_leading_eq (s : PrimString.string) : PrimString.string :=
-  let len := PrimString.length s in
-  let fix find_start (fuel : nat) (i : int) : int :=
-    match fuel with
-    | O => i
-    | S fuel' =>
-      if PrimInt63.ltb i len then
-        let c := char_to_int (PrimString.get s i) in
-        if PrimInt63.eqb c 32 then find_start fuel' (PrimInt63.add i 1)
-        else if PrimInt63.eqb c 61 then PrimInt63.add i 1
-        else i
-      else i
-    end in
-  let start := find_start (S (nat_of_int len)) 0 in
-  PrimString.sub s start (PrimInt63.sub len start).
+(* [ls] with the document fields of [d], the given undo and redo
+   stacks, the workbook dirty and the revision advanced.  The formula
+   bar shows the selected cell as it now stands. *)
+Definition restore (ls : loop_state) (d : undo_entry)
+    (undo redo : list undo_entry) : loop_state :=
+  {| ls_sheet := ue_sheet d;
+     ls_selected := ls_selected ls;
+     ls_fbar_text :=
+       match ls_selected ls with
+       | Some r => fbar_for_cell (ue_edit_buf d) (ue_sheet d) r
+       | None => ls_fbar_text ls
+       end;
+     ls_edit_buf := ue_edit_buf d;
+     ls_parse_errs := ue_parse_errs d;
+     ls_undo := undo;
+     ls_redo := redo;
+     ls_formats := ue_formats d;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ue_charts d;
+     ls_merges := ue_merges d;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ue_validation d;
+     ls_col_widths := ue_col_widths d;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ue_named_ranges d;
+     ls_sel_anchor := ls_sel_anchor ls;
+     ls_dirty := true;
+     ls_path := ls_path ls;
+     ls_rev := Z.add (ls_rev ls) 1 |}.
 
-Fixpoint all_ws_aux (fuel : nat) (s : PrimString.string) (len i : int) : bool :=
-  match fuel with
-  | O => true
-  | S fuel' =>
-    if PrimInt63.ltb i len then
-      if is_space (PrimString.get s i)
-      then all_ws_aux fuel' s len (PrimInt63.add i 1)
-      else false
-    else true
+(* Record an edit: the state before it goes on the undo stack under
+   [desc], the redo stack empties, and the document becomes [d]. *)
+Definition commit_doc (ls : loop_state) (desc : PrimString.string)
+    (d : undo_entry) : loop_state :=
+  restore ls d (trim_undo (snapshot ls desc :: ls_undo ls)) nil.
+
+(* The current document with the cells and pending input replaced. *)
+Definition doc_cells (ls : loop_state) (s : Sheet)
+    (eb : list (CellRef * PrimString.string)) (pe : list CellRef)
+  : undo_entry :=
+  {| ue_sheet := s;
+     ue_edit_buf := eb;
+     ue_parse_errs := pe;
+     ue_formats := ls_formats ls;
+     ue_charts := ls_charts ls;
+     ue_merges := ls_merges ls;
+     ue_validation := ls_validation ls;
+     ue_col_widths := ls_col_widths ls;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_desc := "" |}.
+
+(* The current document with the merge regions replaced. *)
+Definition doc_merges (ls : loop_state) (ms : MergeList) : undo_entry :=
+  {| ue_sheet := ls_sheet ls;
+     ue_edit_buf := ls_edit_buf ls;
+     ue_parse_errs := ls_parse_errs ls;
+     ue_formats := ls_formats ls;
+     ue_charts := ls_charts ls;
+     ue_merges := ms;
+     ue_validation := ls_validation ls;
+     ue_col_widths := ls_col_widths ls;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_desc := "" |}.
+
+(* The current document with the validation rules replaced. *)
+Definition doc_validation (ls : loop_state) (vm : ValidationMap)
+  : undo_entry :=
+  {| ue_sheet := ls_sheet ls;
+     ue_edit_buf := ls_edit_buf ls;
+     ue_parse_errs := ls_parse_errs ls;
+     ue_formats := ls_formats ls;
+     ue_charts := ls_charts ls;
+     ue_merges := ls_merges ls;
+     ue_validation := vm;
+     ue_col_widths := ls_col_widths ls;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_desc := "" |}.
+
+(* The current document with the column widths replaced. *)
+Definition doc_widths (ls : loop_state) (ws : list (int * Z)) : undo_entry :=
+  {| ue_sheet := ls_sheet ls;
+     ue_edit_buf := ls_edit_buf ls;
+     ue_parse_errs := ls_parse_errs ls;
+     ue_formats := ls_formats ls;
+     ue_charts := ls_charts ls;
+     ue_merges := ls_merges ls;
+     ue_validation := ls_validation ls;
+     ue_col_widths := ws;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_desc := "" |}.
+
+(* ----- Commit ------------------------------------------------------ *)
+
+(* The cell that text typed into [r] makes, or [None] for a formula
+   that does not parse.  Blank text empties the cell.  Text starting
+   with '=' is a formula; its RAND / RANDBETWEEN draws are fixed from
+   the workbook seed, and a formula that is just a literal ("=TRUE",
+   "=3.14", "="hi"") is stored as that literal.  Any other text is
+   classified by [plain_cell]. *)
+Definition cell_of_text (seed : Z) (r : CellRef) (txt : PrimString.string)
+  : option Cell :=
+  if all_whitespace txt then Some CEmpty
+  else if starts_with_eq txt then
+    match parse_formula (strip_leading_eq txt) with
+    | Some e0 =>
+      let e := seed_formula seed (Uint63.to_Z (cell_index r)) e0 in
+      Some (match e with
+            | EBool b  => CBool b
+            | EFloat f => CFloat f
+            | EStr sv  => CStr sv
+            | _        => CForm e
+            end)
+    | None => None
+    end
+  else Some (plain_cell txt).
+
+(* Whether the cell's validation rule lets [txt] in.  Clearing a cell
+   is always allowed. *)
+Definition commit_allowed (vm : ValidationMap) (r : CellRef)
+    (txt : PrimString.string) : bool :=
+  if all_whitespace txt then true
+  else
+    match lookup_validation vm r with
+    | Some vr => check_rule vr txt
+    | None => true
+    end.
+
+(* The document after committing [txt] to [r], where [made] is the cell
+   the text makes, if any.  A function of its own, so the extraction
+   initializes the commit's entry from a call: a [let]-bound [match] is
+   declared before it is assigned, and an [undo_entry] has no default
+   constructor. *)
+Definition commit_entry (ls : loop_state) (r : CellRef)
+    (txt : PrimString.string) (made : option Cell) : undo_entry :=
+  match made with
+  | Some c =>
+    doc_cells ls (set_cell (ls_sheet ls) r c)
+      (remove_edit (ls_edit_buf ls) r) (remove_ref (ls_parse_errs ls) r)
+  | None =>
+    doc_cells ls (ls_sheet ls)
+      (put_edit (ls_edit_buf ls) r txt) (add_ref (ls_parse_errs ls) r)
   end.
 
-Definition all_whitespace (s : PrimString.string) : bool :=
-  let len := PrimString.length s in
-  all_ws_aux (S (nat_of_int len)) s len 0.
+(* Commit [txt] to cell [r].  Text that makes a cell replaces the
+   cell's content and drops any pending input there.  Text that does
+   not (a formula that does not parse, or, with [validate], text the
+   cell's validation rule refuses) leaves the content alone and becomes
+   the cell's pending input, which shows as #PARSE.  With [record] the
+   commit is an undoable edit. *)
+Definition commit_core (record validate : bool) (ls : loop_state)
+    (r : CellRef) (txt : PrimString.string) : loop_state :=
+  let made :=
+    if orb (negb validate) (commit_allowed (ls_validation ls) r txt)
+    then cell_of_text (ls_seed ls) r txt else None in
+  let d := commit_entry ls r txt made in
+  if record then commit_doc ls "edit cell" d
+  else restore ls d (ls_undo ls) (ls_redo ls).
 
-Definition starts_with_eq (s : PrimString.string) : bool :=
-  let len := PrimString.length s in
-  let fix find_first (fuel : nat) (i : int) : bool :=
-    match fuel with
-    | O => false
-    | S fuel' =>
-      if PrimInt63.ltb i len then
-        let c := char_to_int (PrimString.get s i) in
-        if PrimInt63.eqb c 32 then find_first fuel' (PrimInt63.add i 1)
-        else PrimInt63.eqb c 61
-      else false
-    end in
-  find_first (S (nat_of_int len)) 0.
-
-(* Commit the current formula bar text to the selected cell. *)
 Definition commit_to (ls : loop_state) (r : CellRef) (txt : PrimString.string)
   : loop_state :=
-  let before := ls_sheet ls in
-  if all_whitespace txt then
-    let new_sheet := set_cell before r CEmpty in
-    let new_eb := remove_edit (ls_edit_buf ls) r in
-    let new_pe := remove_ref (ls_parse_errs ls) r in
-    mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-           new_eb new_pe (trim_undo ((before, "edit cell"%pstring) :: ls_undo ls)) nil (ls_formats ls)
-           (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-           (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
-  else if starts_with_eq txt then
-    let body := strip_leading_eq txt in
-    match parse_formula body with
-    | Some e =>
-      (* A formula that is just a literal collapses into the
-         matching Cell constructor — "=TRUE" lands as [CBool true],
-         "=3.14" as [CFloat], "="hello"" as [CStr] — so the save
-         format and renderer see a plain value, not a formula. *)
-      let new_cell :=
-        match e with
-        | EBool b  => CBool b
-        | EFloat f => CFloat f
-        | EStr sv  => CStr sv
-        | _        => CForm e
-        end in
-      let new_sheet := set_cell before r new_cell in
-      let new_eb := put_edit (ls_edit_buf ls) r txt in
-      let new_pe := remove_ref (ls_parse_errs ls) r in
-      mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-             new_eb new_pe (trim_undo ((before, "edit cell"%pstring) :: ls_undo ls)) nil (ls_formats ls)
-             (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-             (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
-    | None =>
-      let new_eb := put_edit (ls_edit_buf ls) r txt in
-      let new_pe := add_ref (ls_parse_errs ls) r in
-      mkLoop before (ls_selected ls) (ls_fbar_text ls)
-             new_eb new_pe (ls_undo ls) (ls_redo ls) (ls_formats ls)
-             (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-             (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
-    end
-  else
-    match parse_int_literal txt with
-    | Some v =>
-      let new_sheet := set_cell before r (CLit v) in
-      let new_eb := put_edit (ls_edit_buf ls) r txt in
-      let new_pe := remove_ref (ls_parse_errs ls) r in
-      mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-             new_eb new_pe (trim_undo ((before, "edit cell"%pstring) :: ls_undo ls)) nil (ls_formats ls)
-             (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-             (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
-    | None =>
-      (* A YYYY-MM-DD literal commits as a date cell. *)
-      match parse_date_literal txt with
-      | Some d =>
-        let new_sheet := set_cell before r (CDate d) in
-        let new_eb := put_edit (ls_edit_buf ls) r txt in
-        let new_pe := remove_ref (ls_parse_errs ls) r in
-        mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-               new_eb new_pe (trim_undo ((before, "edit cell"%pstring) :: ls_undo ls)) nil (ls_formats ls)
-               (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-               (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
-      | None =>
-        let new_eb := put_edit (ls_edit_buf ls) r txt in
-        let new_pe := add_ref (ls_parse_errs ls) r in
-        mkLoop before (ls_selected ls) (ls_fbar_text ls)
-               new_eb new_pe (ls_undo ls) (ls_redo ls) (ls_formats ls)
-               (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-               (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
-      end
-    end.
+  commit_core true true ls r txt.
 
 Definition do_commit (ls : loop_state) : loop_state :=
   match ls_selected ls with
@@ -156,38 +204,66 @@ Definition do_commit (ls : loop_state) : loop_state :=
   | Some r => commit_to ls r (ls_fbar_text ls)
   end.
 
+(* ----- Undo / redo / clear ------------------------------------------ *)
+
 Definition do_undo (ls : loop_state) : loop_state :=
   match ls_undo ls with
   | nil => ls
-  | (prev, desc) :: rest =>
-    mkLoop prev (ls_selected ls) (ls_fbar_text ls)
-           (ls_edit_buf ls) (ls_parse_errs ls)
-           rest ((ls_sheet ls, desc) :: ls_redo ls) (ls_formats ls)
-           (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-           (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
+  | u :: rest => restore ls u rest (snapshot ls (ue_desc u) :: ls_redo ls)
   end.
 
 Definition do_redo (ls : loop_state) : loop_state :=
   match ls_redo ls with
   | nil => ls
-  | (next, desc) :: rest =>
-    mkLoop next (ls_selected ls) (ls_fbar_text ls)
-           (ls_edit_buf ls) (ls_parse_errs ls)
-           (trim_undo ((ls_sheet ls, desc) :: ls_undo ls)) rest
-           (ls_formats ls)
-           (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-           (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
+  | u :: rest =>
+    restore ls u (trim_undo (snapshot ls (ue_desc u) :: ls_undo ls)) rest
   end.
 
+(* Empty the active sheet's cells and pending input.  Formats, merges,
+   charts, validation rules, widths and names stay. *)
 Definition do_clear (ls : loop_state) : loop_state :=
-  match ls_undo ls with
-  | _ => mkLoop new_sheet None "" nil nil
-                (trim_undo
-                  ((ls_sheet ls, "clear sheet"%pstring) :: ls_undo ls))
-                nil (ls_formats ls)
-                (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-                (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
-  end.
+  commit_doc ls "clear sheet" (doc_cells ls new_sheet nil nil).
+
+Lemma commit_core_undo_head : forall validate ls r txt,
+  exists rest,
+    ls_undo (commit_core true validate ls r txt)
+    = snapshot ls "edit cell" :: rest.
+Proof.
+  intros validate ls r txt. unfold commit_core, commit_doc, restore.
+  cbv zeta. unfold trim_undo, undo_max_depth. simpl.
+  eexists. reflexivity.
+Qed.
+
+(* Undo after a commit gives back the document as it was. *)
+Theorem undo_after_commit_restores : forall ls r txt,
+  ls_sheet (do_undo (commit_to ls r txt)) = ls_sheet ls
+  /\ ls_edit_buf (do_undo (commit_to ls r txt)) = ls_edit_buf ls
+  /\ ls_parse_errs (do_undo (commit_to ls r txt)) = ls_parse_errs ls
+  /\ ls_formats (do_undo (commit_to ls r txt)) = ls_formats ls.
+Proof.
+  intros ls r txt. unfold commit_to.
+  destruct (commit_core_undo_head true ls r txt) as [rest Hu].
+  unfold do_undo. rewrite Hu. simpl.
+  repeat split; reflexivity.
+Qed.
+
+(* Text the cell's validation rule refuses leaves the cell alone and
+   becomes its pending input. *)
+Theorem commit_refused_keeps_cell : forall ls r txt vr,
+  all_whitespace txt = false ->
+  lookup_validation (ls_validation ls) r = Some vr ->
+  check_rule vr txt = false ->
+  ls_sheet (commit_to ls r txt) = ls_sheet ls
+  /\ lookup_edit (ls_edit_buf (commit_to ls r txt)) r = Some txt.
+Proof.
+  intros ls r txt vr Hws Hlk Hchk.
+  unfold commit_to, commit_core, commit_allowed.
+  rewrite Hws, Hlk. cbv beta iota zeta. rewrite Hchk.
+  unfold commit_entry, commit_doc, restore, doc_cells, put_edit. cbn.
+  rewrite cellref_eqb_refl. split; reflexivity.
+Qed.
+
+(* ----- Sheets ------------------------------------------------------ *)
 
 Definition lookup_sheet_or_new
     (xs : list (int * Sheet)) (k : int) : Sheet :=
@@ -196,144 +272,251 @@ Definition lookup_sheet_or_new
   | None => new_sheet
   end.
 
+(* Make sheet [new_idx] the active one.  The selection, the pending
+   input and the undo history belong to the sheet being left. *)
 Definition switch_to_sheet (ls : loop_state) (new_idx : int) : loop_state :=
   if PrimInt63.eqb new_idx (ls_active ls) then ls
   else
     let stored :=
       (ls_active ls, ls_sheet ls)
         :: assoc_int_remove (ls_other_sheets ls) (ls_active ls) in
-    let new_sh := lookup_sheet_or_new stored new_idx in
-    let new_other := assoc_int_remove stored new_idx in
-    mkLoop new_sh None "" nil nil nil nil (ls_formats ls)
-           new_other new_idx (ls_charts ls) (ls_merges ls)
-           (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls)
-           (ls_dirty ls).
+    {| ls_sheet := lookup_sheet_or_new stored new_idx;
+       ls_selected := None;
+       ls_fbar_text := "";
+       ls_edit_buf := nil;
+       ls_parse_errs := nil;
+       ls_undo := nil;
+       ls_redo := nil;
+       ls_formats := ls_formats ls;
+       ls_other_sheets := assoc_int_remove stored new_idx;
+       ls_active := new_idx;
+       ls_charts := ls_charts ls;
+       ls_merges := ls_merges ls;
+       ls_sheet_names := ls_sheet_names ls;
+       ls_show_formulas := ls_show_formulas ls;
+       ls_zoom := ls_zoom ls;
+       ls_auto_recalc := ls_auto_recalc ls;
+       ls_seed := ls_seed ls;
+       ls_validation := ls_validation ls;
+       ls_col_widths := ls_col_widths ls;
+       ls_freeze := ls_freeze ls;
+       ls_named_ranges := ls_named_ranges ls;
+       ls_sel_anchor := None;
+       ls_dirty := ls_dirty ls;
+       ls_path := ls_path ls;
+       ls_rev := Z.add (ls_rev ls) 1 |}.
 
 Definition cond_apply (b : bool) (f : loop_state -> loop_state)
     (ls : loop_state) : loop_state :=
   if b then f ls else ls.
 
-(* Inlining cond_apply at every call site lets the per-do_* Crane
-   overrides below see do_undo / do_redo / etc. as direct call
-   expressions instead of function values, which is the only form
-   Extract Inlined Constant can rewrite. *)
+(* Inlined at every call site, so a call that is not taken costs
+   nothing and a taken one moves the state into [f]. *)
 Crane Extract Inlined Constant cond_apply =>
   "(%a0 ? %a1(std::move(%a2)) : (%a2))".
 
-Crane Extract Inlined Constant do_undo =>
-  "(::do_op_helpers::do_undo<loop_state, Rocqsheet::Sheet, List<std::pair<Rocqsheet::Sheet, std::string>>>(%a0))"
-  From "do_op_helpers.h".
+(* ----- Row and column edits ----------------------------------------- *)
 
-Crane Extract Inlined Constant do_redo =>
-  "(::do_op_helpers::do_redo<loop_state, Rocqsheet::Sheet, List<std::pair<Rocqsheet::Sheet, std::string>>>(%a0))"
-  From "do_op_helpers.h".
+(* A cell-keyed table with every key moved by the edit; entries whose
+   cell the edit deletes are dropped. *)
+Fixpoint ge_map_keyed {A : Type} (ge : grid_edit) (xs : list (CellRef * A))
+  : list (CellRef * A) :=
+  match xs with
+  | nil => nil
+  | (r, v) :: rest =>
+    match ge_map_ref ge r with
+    | Some r' => (r', v) :: ge_map_keyed ge rest
+    | None => ge_map_keyed ge rest
+    end
+  end.
 
-Crane Extract Inlined Constant do_clear =>
-  "(::do_op_helpers::do_clear<loop_state, Rocqsheet::Sheet, List<std::pair<Rocqsheet::Sheet, std::string>>, List<std::pair<Rocqsheet::CellRef, std::string>>, List<Rocqsheet::CellRef>>(%a0, Rocqsheet::new_sheet))"
-  From "do_op_helpers.h".
+Fixpoint ge_map_refs (ge : grid_edit) (xs : list CellRef) : list CellRef :=
+  match xs with
+  | nil => nil
+  | r :: rest =>
+    match ge_map_ref ge r with
+    | Some r' => r' :: ge_map_refs ge rest
+    | None => ge_map_refs ge rest
+    end
+  end.
+
+Fixpoint ge_map_names (ge : grid_edit)
+    (xs : list (PrimString.string * CellRef))
+  : list (PrimString.string * CellRef) :=
+  match xs with
+  | nil => nil
+  | (n, r) :: rest =>
+    match ge_map_ref ge r with
+    | Some r' => (n, r') :: ge_map_names ge rest
+    | None => ge_map_names ge rest
+    end
+  end.
+
+Fixpoint ge_map_merges (ge : grid_edit) (ms : MergeList) : MergeList :=
+  match ms with
+  | nil => nil
+  | (tl, br) :: rest =>
+    match ge_map_range ge tl br with
+    | Some m => m :: ge_map_merges ge rest
+    | None => ge_map_merges ge rest
+    end
+  end.
+
+Fixpoint ge_map_charts (ge : grid_edit) (cs : list Chart) : list Chart :=
+  match cs with
+  | nil => nil
+  | c :: rest =>
+    match ge_map_range ge (chart_tl c) (chart_br c) with
+    | Some (tl, br) =>
+      mkChart (chart_kind c) tl br (chart_title c) :: ge_map_charts ge rest
+    | None => ge_map_charts ge rest
+    end
+  end.
+
+Fixpoint ge_map_widths_aux (ge : grid_edit) (ws : list (int * Z))
+  : list (int * Z) :=
+  match ws with
+  | nil => nil
+  | (c, w) :: rest =>
+    let p := ge_at ge in
+    if PrimInt63.ltb c p then (c, w) :: ge_map_widths_aux ge rest
+    else if ge_insert ge then
+      let c' := PrimInt63.add c 1 in
+      if PrimInt63.ltb c' NUM_COLS then (c', w) :: ge_map_widths_aux ge rest
+      else ge_map_widths_aux ge rest
+    else if PrimInt63.eqb c p then ge_map_widths_aux ge rest
+    else (PrimInt63.sub c 1, w) :: ge_map_widths_aux ge rest
+  end.
+
+(* Column widths move with a column edit; a row edit leaves them. *)
+Definition ge_map_widths (ge : grid_edit) (ws : list (int * Z))
+  : list (int * Z) :=
+  if ge_rows ge then ws else ge_map_widths_aux ge ws.
+
+(* Insert or delete a row or column of the active sheet.  Formulas,
+   pending input, formats, validation rules, merges, charts, named
+   ranges and, for a column, widths all move with the cells. *)
+Definition apply_grid_edit (ls : loop_state) (ge : grid_edit)
+    (desc : PrimString.string) : loop_state :=
+  commit_doc ls desc
+    {| ue_sheet := ge_edit_sheet ge (ls_sheet ls);
+       ue_edit_buf := ge_map_keyed ge (ls_edit_buf ls);
+       ue_parse_errs := ge_map_refs ge (ls_parse_errs ls);
+       ue_formats := ge_map_keyed ge (ls_formats ls);
+       ue_charts := ge_map_charts ge (ls_charts ls);
+       ue_merges := ge_map_merges ge (ls_merges ls);
+       ue_validation := ge_map_keyed ge (ls_validation ls);
+       ue_col_widths := ge_map_widths ge (ls_col_widths ls);
+       ue_named_ranges := ge_map_names ge (ls_named_ranges ls);
+       ue_desc := "" |}.
 
 Definition do_insert_row (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
-  | Some r =>
-    let before := ls_sheet ls in
-    let new_sheet := insert_row before (cell_row_of r) in
-    mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-           (ls_edit_buf ls) (ls_parse_errs ls)
-           (trim_undo ((before, "insert row"%pstring) :: ls_undo ls)) nil
-           (ls_formats ls)
-           (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-           (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
+  | Some r => apply_grid_edit ls (mkGridEdit true true (cell_row_of r))
+                "insert row"
   end.
 
 Definition do_delete_row (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
-  | Some r =>
-    let before := ls_sheet ls in
-    let new_sheet := delete_row before (cell_row_of r) in
-    mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-           (ls_edit_buf ls) (ls_parse_errs ls)
-           (trim_undo ((before, "delete row"%pstring) :: ls_undo ls)) nil
-           (ls_formats ls)
-           (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-           (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
+  | Some r => apply_grid_edit ls (mkGridEdit true false (cell_row_of r))
+                "delete row"
   end.
-
-(* Column analogues of do_insert_row / do_delete_row.
-   Inserts a fresh column at the selected cell's column position
-   (shifts every cell at col >= c one column right; drops the
-   rightmost column).  Delete is the inverse. *)
 
 Definition do_insert_col (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
-  | Some r =>
-    let before := ls_sheet ls in
-    let new_sheet := insert_col before (cell_col_of r) in
-    mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-           (ls_edit_buf ls) (ls_parse_errs ls)
-           (trim_undo ((before, "insert column"%pstring) :: ls_undo ls)) nil
-           (ls_formats ls)
-           (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-           (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
+  | Some r => apply_grid_edit ls (mkGridEdit false true (cell_col_of r))
+                "insert column"
   end.
 
 Definition do_delete_col (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
-  | Some r =>
-    let before := ls_sheet ls in
-    let new_sheet := delete_col before (cell_col_of r) in
-    mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-           (ls_edit_buf ls) (ls_parse_errs ls)
-           (trim_undo ((before, "delete column"%pstring) :: ls_undo ls)) nil
-           (ls_formats ls)
-           (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-           (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
+  | Some r => apply_grid_edit ls (mkGridEdit false false (cell_col_of r))
+                "delete column"
   end.
 
+(* A cell's format moves down with it when a row is inserted above,
+   and a column delete drops the rule of the deleted cell. *)
+Theorem insert_row_moves_format_smoke :
+  let a3 := mkRef 0 2%uint63 in
+  let f := mkFormat true 0%Z false AlignLeft NFInteger in
+  ge_map_keyed (mkGridEdit true true 1%uint63) [(a3, f)]
+  = [(mkRef 0 3%uint63, f)].
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem delete_col_drops_validation_smoke :
+  let b1 := mkRef 1%uint63 0 in
+  ge_map_keyed (mkGridEdit false false 1%uint63)
+    [(b1, VRIntBetween 0%Z 9%Z); (mkRef 2%uint63 0, VROneOf ["x"])]
+  = [(mkRef 1%uint63 0, VROneOf ["x"])].
+Proof. vm_compute. reflexivity. Qed.
+
+(* ----- Row swap ---------------------------------------------------- *)
+
+(* [r] with rows [a] and [b] exchanged. *)
+Definition swap_row_ref (a b : int) (r : CellRef) : CellRef :=
+  if negb (valid_ref r) then r
+  else
+    let row := cell_row_of r in
+    if PrimInt63.eqb row a then mkRef (cell_col_of r) b
+    else if PrimInt63.eqb row b then mkRef (cell_col_of r) a
+    else r.
+
+Fixpoint swap_keyed {A : Type} (a b : int) (xs : list (CellRef * A))
+  : list (CellRef * A) :=
+  match xs with
+  | nil => nil
+  | (r, v) :: rest => (swap_row_ref a b r, v) :: swap_keyed a b rest
+  end.
+
+Fixpoint swap_refs (a b : int) (xs : list CellRef) : list CellRef :=
+  match xs with
+  | nil => nil
+  | r :: rest => swap_row_ref a b r :: swap_refs a b rest
+  end.
+
+(* A merge region inside one row moves with that row; a region over
+   several rows stays. *)
+Fixpoint swap_merges (a b : int) (ms : MergeList) : MergeList :=
+  match ms with
+  | nil => nil
+  | (tl, br) :: rest =>
+    (if PrimInt63.eqb (cell_row_of tl) (cell_row_of br)
+     then (swap_row_ref a b tl, swap_row_ref a b br)
+     else (tl, br)) :: swap_merges a b rest
+  end.
+
+(* Exchange the selected row with the one below it, with the pending
+   input, formats, validation rules and one-row merges of both rows. *)
 Definition do_swap_with_next_row (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
   | Some r =>
-    let row := cell_row_of r in
-    let next := PrimInt63.add row 1 in
-    if PrimInt63.leb NUM_ROWS next then ls
+    let a := cell_row_of r in
+    let b := PrimInt63.add a 1 in
+    if PrimInt63.leb NUM_ROWS b then ls
     else
-      let before := ls_sheet ls in
-      let new_sheet := swap_rows before row next in
-      mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-             (ls_edit_buf ls) (ls_parse_errs ls)
-             (trim_undo ((before, "swap rows"%pstring) :: ls_undo ls)) nil
-             (ls_formats ls)
-             (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-             (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
+      commit_doc ls "swap rows"
+        {| ue_sheet := swap_rows (ls_sheet ls) a b;
+           ue_edit_buf := swap_keyed a b (ls_edit_buf ls);
+           ue_parse_errs := swap_refs a b (ls_parse_errs ls);
+           ue_formats := swap_keyed a b (ls_formats ls);
+           ue_charts := ls_charts ls;
+           ue_merges := swap_merges a b (ls_merges ls);
+           ue_validation := swap_keyed a b (ls_validation ls);
+           ue_col_widths := ls_col_widths ls;
+           ue_named_ranges := ls_named_ranges ls;
+           ue_desc := "" |}
   end.
 
-Crane Extract Inlined Constant do_insert_row =>
-  "(::do_op_helpers::commit_via_selection<loop_state, Rocqsheet::Sheet, List<std::pair<Rocqsheet::Sheet, std::string>>>(%a0, std::string(""insert row""), [](const Rocqsheet::Sheet& __s, const Rocqsheet::CellRef& __r) { return Shift::insert_row(__s, Rocqsheet::cell_row_of(__r)); }))"
-  From "do_op_helpers.h".
-
-Crane Extract Inlined Constant do_delete_row =>
-  "(::do_op_helpers::commit_via_selection<loop_state, Rocqsheet::Sheet, List<std::pair<Rocqsheet::Sheet, std::string>>>(%a0, std::string(""delete row""), [](const Rocqsheet::Sheet& __s, const Rocqsheet::CellRef& __r) { return Shift::delete_row(__s, Rocqsheet::cell_row_of(__r)); }))"
-  From "do_op_helpers.h".
-
-Crane Extract Inlined Constant do_swap_with_next_row =>
-  "(::do_op_helpers::commit_via_selection<loop_state, Rocqsheet::Sheet, List<std::pair<Rocqsheet::Sheet, std::string>>>(%a0, std::string(""swap rows""), [](const Rocqsheet::Sheet& __s, const Rocqsheet::CellRef& __r) { int64_t __row = Rocqsheet::cell_row_of(__r); int64_t __next = (__row + 1) & 0x7FFFFFFFFFFFFFFFLL; return (Rocqsheet::NUM_ROWS <= __next) ? __s : Sorting::swap_rows(__s, __row, __next); }))"
-  From "do_op_helpers.h".
-
-Crane Extract Inlined Constant do_insert_col =>
-  "(::do_op_helpers::commit_via_selection<loop_state, Rocqsheet::Sheet, List<std::pair<Rocqsheet::Sheet, std::string>>>(%a0, std::string(""insert column""), [](const Rocqsheet::Sheet& __s, const Rocqsheet::CellRef& __r) { return Shift::insert_col(__s, Rocqsheet::cell_col_of(__r)); }))"
-  From "do_op_helpers.h".
-
-Crane Extract Inlined Constant do_delete_col =>
-  "(::do_op_helpers::commit_via_selection<loop_state, Rocqsheet::Sheet, List<std::pair<Rocqsheet::Sheet, std::string>>>(%a0, std::string(""delete column""), [](const Rocqsheet::Sheet& __s, const Rocqsheet::CellRef& __r) { return Shift::delete_col(__s, Rocqsheet::cell_col_of(__r)); }))"
-  From "do_op_helpers.h".
+(* ----- Find / replace ---------------------------------------------- *)
 
 (* Walk every cell of the sheet by index, lifting [replace_int_in_expr]
-   through any [CForm] cell.  The Coq Fixpoint is the executable spec;
-   the C++ extraction is overridden to call an iterative macro. *)
+   through any [CForm] cell.  The extraction runs the same walk as a
+   loop. *)
 Fixpoint replace_in_sheet_aux (from to : Z) (s : Sheet) (idx : int)
     (fuel : nat) : Sheet :=
   match fuel with
@@ -357,15 +540,13 @@ Crane Extract Inlined Constant replace_in_sheet =>
   "::find_replace_helpers::replace_in_sheet_impl(::Rocqsheet::GRID_SIZE, %a2, [&](const ::Rocqsheet::Expr& _e) { return ::FindReplace::replace_int_in_expr(%a0, %a1, _e); })"
   From "find_replace_helpers.h".
 
-Definition do_replace_zero_one (ls : loop_state) : loop_state :=
-  let before := ls_sheet ls in
-  let new_sheet := replace_in_sheet 0%Z 1%Z before in
-  mkLoop new_sheet (ls_selected ls) (ls_fbar_text ls)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (trim_undo ((before, "replace 0 -> 1"%pstring) :: ls_undo ls)) nil
-         (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true.
+(* Replace the integer literal [from] by [to] in every formula. *)
+Definition do_replace (ls : loop_state) (from to : Z) : loop_state :=
+  commit_doc ls "replace"
+    (doc_cells ls (replace_in_sheet from to (ls_sheet ls))
+       (ls_edit_buf ls) (ls_parse_errs ls)).
+
+(* ----- Merge ------------------------------------------------------- *)
 
 Definition do_merge_right (ls : loop_state) : loop_state :=
   match ls_selected ls with
@@ -375,9 +556,133 @@ Definition do_merge_right (ls : loop_state) : loop_state :=
     if PrimInt63.leb NUM_COLS right_c then ls
     else
       let br := mkRef right_c (cell_row_of r) in
-      mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-             (ls_edit_buf ls) (ls_parse_errs ls)
-             (ls_undo ls) (ls_redo ls) (ls_formats ls)
-             (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-             (add_merge (ls_merges ls) r br) (ls_sheet_names ls) (ls_show_formulas ls) (ls_zoom ls) (ls_auto_recalc ls) true
+      commit_doc ls "merge cells" (doc_merges ls (add_merge (ls_merges ls) r br))
   end.
+
+(* ----- Validation / width / freeze / seed operators ---------------- *)
+
+(* Install the selected cell's validation rule from its "lo..hi" or
+   "a|b|c" text.  Blank text removes the rule; text that is not a rule
+   changes nothing. *)
+Definition do_set_validation (ls : loop_state) (txt : PrimString.string)
+  : loop_state :=
+  match ls_selected ls with
+  | None => ls
+  | Some r =>
+    if all_whitespace txt then
+      commit_doc ls "clear validation"
+        (doc_validation ls (remove_validation (ls_validation ls) r))
+    else
+      match rule_of_text txt with
+      | Some vr =>
+        commit_doc ls "set validation"
+          (doc_validation ls (put_validation (ls_validation ls) r vr))
+      | None => ls
+      end
+  end.
+
+Definition do_clear_validation (ls : loop_state) : loop_state :=
+  match ls_selected ls with
+  | None => ls
+  | Some r =>
+    commit_doc ls "clear validation"
+      (doc_validation ls (remove_validation (ls_validation ls) r))
+  end.
+
+(* Set the selected cell's column width from prompt text, clamped to
+   [20, 600] pixels.  Text that is not an integer reverts the column to
+   the default width. *)
+Definition col_width_min : Z := 20%Z.
+Definition col_width_max : Z := 600%Z.
+
+Definition clamp_col_width (w : Z) : Z :=
+  if Z.ltb w col_width_min then col_width_min
+  else if Z.ltb col_width_max w then col_width_max
+  else w.
+
+Definition do_set_col_width (ls : loop_state) (txt : PrimString.string)
+  : loop_state :=
+  match ls_selected ls with
+  | None => ls
+  | Some r =>
+    let c := cell_col_of r in
+    let ws :=
+      match parse_int_literal txt with
+      | Some w => put_col_width (ls_col_widths ls) c (clamp_col_width w)
+      | None => remove_col_width (ls_col_widths ls) c
+      end in
+    commit_doc ls "set column width" (doc_widths ls ws)
+  end.
+
+(* [ls] with the frozen pane counts replaced. *)
+Definition set_freeze (ls : loop_state) (fz : int * int) : loop_state :=
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := fz;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_sel_anchor := ls_sel_anchor ls;
+     ls_dirty := true;
+     ls_path := ls_path ls;
+     ls_rev := ls_rev ls |}.
+
+(* Freeze the columns left of and the rows above the selected cell;
+   selecting A1 unfreezes. *)
+Definition do_freeze_at_selection (ls : loop_state) : loop_state :=
+  match ls_selected ls with
+  | None => ls
+  | Some r => set_freeze ls (cell_col_of r, cell_row_of r)
+  end.
+
+Definition do_unfreeze (ls : loop_state) : loop_state :=
+  set_freeze ls (0, 0).
+
+(* Re-derive the workbook seed from the wall clock.  Existing cells
+   keep their fixed draws; commits from here on draw from the new
+   seed. *)
+Definition do_reseed (ls : loop_state) : loop_state :=
+  let new_seed :=
+    Z.modulo (Z.add wall_clock_seconds
+                    (Z.mul 7919%Z (Z.modulo (ls_seed ls) RAND_M)))
+             RAND_M in
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := new_seed;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_sel_anchor := ls_sel_anchor ls;
+     ls_dirty := true;
+     ls_path := ls_path ls;
+     ls_rev := ls_rev ls |}.

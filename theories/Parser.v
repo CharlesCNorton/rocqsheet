@@ -129,7 +129,31 @@ Inductive token : Type :=
   | TWeekday
   | TEdate
   | TEomonth
-  | TDatedif.
+  | TDatedif
+  (* Wall clock and randomness. *)
+  | TToday
+  | TNow
+  | TRand
+  | TRandB
+  (* Explicit type coercions. *)
+  | TToInt
+  | TToFloat
+  | TToStr
+  | TToBool
+  | TToDate
+  (* #REF!, a reference that a row or column deletion removed. *)
+  | TRefErr
+  (* String, boolean and float operators with function syntax. *)
+  | TConcat
+  | TLen
+  | TSubstr
+  | TBAnd
+  | TBOr
+  | TBNot
+  | TFAdd
+  | TFSub
+  | TFMul
+  | TFDiv.
 
 (* INT64_MAX / 10 = 922337203685477580; one extra digit must not
    exceed (INT64_MAX mod 10) = 7.  The negated form accepts one extra
@@ -256,9 +280,8 @@ Definition read_ref (fuel : nat) (s : PrimString.string) (len i : int)
     else None
   else None.
 
-(* Scan forward for the closing double-quote of a string
-   literal.  Returns the index of the quote character itself, or
-   None when the literal is unterminated. *)
+(* Scan forward for the next double-quote character.  Returns its
+   index, or None when there is none before [len]. *)
 Fixpoint find_quote (fuel : nat) (s : PrimString.string) (len i : int)
     : option int :=
   match fuel with
@@ -270,6 +293,84 @@ Fixpoint find_quote (fuel : nat) (s : PrimString.string) (len i : int)
       else find_quote fuel' s len (PrimInt63.add i 1)
     else None
   end.
+
+(* The body of a double-quoted string literal starting at [i] (just
+   past the opening quote).  A doubled quote inside the literal stands
+   for one quote character.  Returns the payload and the index past
+   the closing quote, or None when the literal is unterminated.  The
+   quote character appended for a doubled quote is taken from the
+   input itself. *)
+Fixpoint scan_string_lit (fuel : nat) (s : PrimString.string) (len i : int)
+    (acc : PrimString.string) : option (PrimString.string * int) :=
+  match fuel with
+  | O => None
+  | S fuel' =>
+    match find_quote fuel s len i with
+    | None => None
+    | Some j =>
+      let acc' := PrimString.cat acc (PrimString.sub s i (PrimInt63.sub j i)) in
+      let j1 := PrimInt63.add j 1 in
+      if andb (PrimInt63.ltb j1 len)
+              (PrimInt63.eqb (char_to_int (PrimString.get s j1)) 34)
+      then scan_string_lit fuel' s len (PrimInt63.add j1 1)
+             (PrimString.cat acc' (PrimString.sub s j 1))
+      else Some (acc', j1)
+    end
+  end.
+
+(* Index past a run of decimal digits starting at [i]. *)
+Fixpoint scan_digits (fuel : nat) (s : PrimString.string) (len i : int)
+    : int :=
+  match fuel with
+  | O => i
+  | S fuel' =>
+    if PrimInt63.ltb i len then
+      if is_digit (PrimString.get s i)
+      then scan_digits fuel' s len (PrimInt63.add i 1)
+      else i
+    else i
+  end.
+
+(* An exponent at [i]: e or E, an optional sign, and one or more
+   digits.  Returns the index past it, or [i] when there is none. *)
+Definition scan_exponent (fuel : nat) (s : PrimString.string) (len i : int)
+    : int :=
+  if PrimInt63.ltb i len then
+    if PrimInt63.eqb (to_upper_int (char_to_int (PrimString.get s i))) 69
+    then
+      let j := PrimInt63.add i 1 in
+      let j' :=
+        if PrimInt63.ltb j len then
+          let d := char_to_int (PrimString.get s j) in
+          if orb (PrimInt63.eqb d 43) (PrimInt63.eqb d 45)
+          then PrimInt63.add j 1 else j
+        else j in
+      let k := scan_digits fuel s len j' in
+      if PrimInt63.ltb j' k then k else i
+    else i
+  else i.
+
+(* The shape of a number starting with a digit at [i]: an integer, a
+   float literal ending at the given index (a fraction, an exponent or
+   both), or malformed (a point with no digit after it). *)
+Inductive num_class : Type :=
+  | NumInt : num_class
+  | NumFloat : int -> num_class
+  | NumBad : num_class.
+
+Definition classify_number (fuel : nat) (s : PrimString.string) (len i : int)
+    : num_class :=
+  let j := scan_digits fuel s len i in
+  if andb (PrimInt63.ltb j len)
+          (PrimInt63.eqb (char_to_int (PrimString.get s j)) 46)
+  then
+    let f := PrimInt63.add j 1 in
+    let k := scan_digits fuel s len f in
+    if PrimInt63.eqb k f then NumBad
+    else NumFloat (scan_exponent fuel s len k)
+  else
+    let k := scan_exponent fuel s len j in
+    if PrimInt63.eqb k j then NumInt else NumFloat k.
 
 (* Walk through the string emitting tokens.  Fuel is the number of
    characters; reaching it without consuming the whole string is a
@@ -318,37 +419,38 @@ Fixpoint tokenize_aux
       else if PrimInt63.eqb n 58 then
         tokenize_aux fuel' s len (PrimInt63.add i 1) (TColon :: acc)
       else if PrimInt63.eqb n 34 then
-        (* Double-quoted string literal.  The payload is the
-           raw byte span between the quotes; no escape sequences. *)
-        let start := PrimInt63.add i 1 in
-        match find_quote fuel s len start with
+        (* Double-quoted string literal; a doubled quote inside it
+           stands for one quote character. *)
+        match scan_string_lit fuel s len (PrimInt63.add i 1) ""%pstring with
         | None => None
-        | Some j =>
-          let payload := PrimString.sub s start (PrimInt63.sub j start) in
-          tokenize_aux fuel' s len (PrimInt63.add j 1) (TStr payload :: acc)
+        | Some (payload, j) =>
+          tokenize_aux fuel' s len j (TStr payload :: acc)
         end
+      else if PrimInt63.eqb n 35 then
+        (* "#REF!" *)
+        let chr j :=
+          if PrimInt63.ltb j len
+          then to_upper_int (char_to_int (PrimString.get s j)) else 0 in
+        if andb (andb (PrimInt63.eqb (chr (PrimInt63.add i 1)) 82)
+                      (PrimInt63.eqb (chr (PrimInt63.add i 2)) 69))
+                (andb (PrimInt63.eqb (chr (PrimInt63.add i 3)) 70)
+                      (PrimInt63.eqb (chr (PrimInt63.add i 4)) 33))
+        then tokenize_aux fuel' s len (PrimInt63.add i 5) (TRefErr :: acc)
+        else None
       else if is_digit c then
-        match read_int fuel s len i with
-        | None => None
-        | Some (v, i') =>
-          (* A '.' followed by at least one digit makes the
-             literal a float.  [read_int] rejects an empty fraction,
-             so "1." stays a tokenize error.  The fraction's digit
-             count drives the 10^k scale divisor. *)
-          if andb (PrimInt63.ltb i' len)
-                  (PrimInt63.eqb (char_to_int (PrimString.get s i')) 46) then
-            let fstart := PrimInt63.add i' 1 in
-            match read_int fuel s len fstart with
-            | None => None
-            | Some (fv, i'') =>
-              let k := nat_of_int (PrimInt63.sub i'' fstart) in
-              let scale := float_pow_nat (PrimFloat.of_uint63 10%uint63) k in
-              let f := PrimFloat.add (float_of_z v)
-                         (PrimFloat.div (float_of_z fv) scale) in
-              tokenize_aux fuel' s len i'' (TFloat f :: acc)
-            end
-          else
-            tokenize_aux fuel' s len i' (TInt v :: acc)
+        (* An integer, or a float literal: digits with a fraction
+           ("1.5"), an exponent ("1e5"), or both.  "1." is malformed.
+           A float's value is the nearest double to its decimal text. *)
+        match classify_number fuel s len i with
+        | NumBad => None
+        | NumInt =>
+          match read_int fuel s len i with
+          | None => None
+          | Some (v, i') => tokenize_aux fuel' s len i' (TInt v :: acc)
+          end
+        | NumFloat e =>
+          let f := float_of_literal (PrimString.sub s i (PrimInt63.sub e i)) in
+          tokenize_aux fuel' s len e (TFloat f :: acc)
         end
       else if is_alpha c then
         let c0 := to_upper_int (char_to_int c) in
@@ -379,9 +481,11 @@ Fixpoint tokenize_aux
         let three_letter_kw_lp := lparen i3 in
         let i9  := PrimInt63.add i 9 in
         let i10 := PrimInt63.add i 10 in
+        let i11 := PrimInt63.add i 11 in
         let c7u := chr i7 in
         let c8u := chr i8 in
         let c9u := chr i9 in
+        let c10u := chr i10 in
         if PrimInt63.eqb c0 73 && PrimInt63.eqb c1u 70 &&
            PrimInt63.eqb c2u 69 && PrimInt63.eqb c3u 82 &&
            PrimInt63.eqb c4u 82 && PrimInt63.eqb c5u 79 &&
@@ -569,6 +673,128 @@ Fixpoint tokenize_aux
         then
           (* "DATE(" *)
           tokenize_aux fuel' s len i5 (TDate3 :: acc)
+        else if PrimInt63.eqb c0 84 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 68 && PrimInt63.eqb c3u 65 &&
+                PrimInt63.eqb c4u 89 && five_letter_kw_lp
+        then
+          (* "TODAY(" *)
+          tokenize_aux fuel' s len i6 (TToday :: acc)
+        else if PrimInt63.eqb c0 78 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 87 && three_letter_kw_lp
+        then
+          (* "NOW(" *)
+          tokenize_aux fuel' s len i4 (TNow :: acc)
+        else if PrimInt63.eqb c0 82 && PrimInt63.eqb c1u 65 &&
+                PrimInt63.eqb c2u 78 && PrimInt63.eqb c3u 68 &&
+                PrimInt63.eqb c4u 66 && PrimInt63.eqb c5u 69 &&
+                PrimInt63.eqb c6u 84 && PrimInt63.eqb c7u 87 &&
+                PrimInt63.eqb c8u 69 && PrimInt63.eqb c9u 69 &&
+                PrimInt63.eqb c10u 78 && lparen i11
+        then
+          (* "RANDBETWEEN(" *)
+          tokenize_aux fuel' s len (PrimInt63.add i11 1) (TRandB :: acc)
+        else if PrimInt63.eqb c0 82 && PrimInt63.eqb c1u 65 &&
+                PrimInt63.eqb c2u 78 && PrimInt63.eqb c3u 68 &&
+                four_letter_kw_lp
+        then
+          (* "RAND(" *)
+          tokenize_aux fuel' s len i5 (TRand :: acc)
+        else if PrimInt63.eqb c0 84 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 95 && PrimInt63.eqb c3u 73 &&
+                PrimInt63.eqb c4u 78 && PrimInt63.eqb c5u 84 &&
+                six_letter_kw_lp
+        then
+          (* "TO_INT(" *)
+          tokenize_aux fuel' s len i7 (TToInt :: acc)
+        else if PrimInt63.eqb c0 84 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 95 && PrimInt63.eqb c3u 70 &&
+                PrimInt63.eqb c4u 76 && PrimInt63.eqb c5u 79 &&
+                PrimInt63.eqb c6u 65 && PrimInt63.eqb c7u 84 &&
+                lparen i8
+        then
+          (* "TO_FLOAT(" *)
+          tokenize_aux fuel' s len i9 (TToFloat :: acc)
+        else if PrimInt63.eqb c0 84 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 95 && PrimInt63.eqb c3u 83 &&
+                PrimInt63.eqb c4u 84 && PrimInt63.eqb c5u 82 &&
+                six_letter_kw_lp
+        then
+          (* "TO_STR(" *)
+          tokenize_aux fuel' s len i7 (TToStr :: acc)
+        else if PrimInt63.eqb c0 84 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 95 && PrimInt63.eqb c3u 66 &&
+                PrimInt63.eqb c4u 79 && PrimInt63.eqb c5u 79 &&
+                PrimInt63.eqb c6u 76 && seven_letter_kw_lp
+        then
+          (* "TO_BOOL(" *)
+          tokenize_aux fuel' s len i8 (TToBool :: acc)
+        else if PrimInt63.eqb c0 84 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 95 && PrimInt63.eqb c3u 68 &&
+                PrimInt63.eqb c4u 65 && PrimInt63.eqb c5u 84 &&
+                PrimInt63.eqb c6u 69 && seven_letter_kw_lp
+        then
+          (* "TO_DATE(" *)
+          tokenize_aux fuel' s len i8 (TToDate :: acc)
+        else if PrimInt63.eqb c0 67 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 78 && PrimInt63.eqb c3u 67 &&
+                PrimInt63.eqb c4u 65 && PrimInt63.eqb c5u 84 &&
+                six_letter_kw_lp
+        then
+          (* "CONCAT(" *)
+          tokenize_aux fuel' s len i7 (TConcat :: acc)
+        else if PrimInt63.eqb c0 83 && PrimInt63.eqb c1u 85 &&
+                PrimInt63.eqb c2u 66 && PrimInt63.eqb c3u 83 &&
+                PrimInt63.eqb c4u 84 && PrimInt63.eqb c5u 82 &&
+                six_letter_kw_lp
+        then
+          (* "SUBSTR(" *)
+          tokenize_aux fuel' s len i7 (TSubstr :: acc)
+        else if PrimInt63.eqb c0 66 && PrimInt63.eqb c1u 65 &&
+                PrimInt63.eqb c2u 78 && PrimInt63.eqb c3u 68 &&
+                four_letter_kw_lp
+        then
+          (* "BAND(" *)
+          tokenize_aux fuel' s len i5 (TBAnd :: acc)
+        else if PrimInt63.eqb c0 66 && PrimInt63.eqb c1u 78 &&
+                PrimInt63.eqb c2u 79 && PrimInt63.eqb c3u 84 &&
+                four_letter_kw_lp
+        then
+          (* "BNOT(" *)
+          tokenize_aux fuel' s len i5 (TBNot :: acc)
+        else if PrimInt63.eqb c0 66 && PrimInt63.eqb c1u 79 &&
+                PrimInt63.eqb c2u 82 && three_letter_kw_lp
+        then
+          (* "BOR(" *)
+          tokenize_aux fuel' s len i4 (TBOr :: acc)
+        else if PrimInt63.eqb c0 70 && PrimInt63.eqb c1u 65 &&
+                PrimInt63.eqb c2u 68 && PrimInt63.eqb c3u 68 &&
+                four_letter_kw_lp
+        then
+          (* "FADD(" *)
+          tokenize_aux fuel' s len i5 (TFAdd :: acc)
+        else if PrimInt63.eqb c0 70 && PrimInt63.eqb c1u 83 &&
+                PrimInt63.eqb c2u 85 && PrimInt63.eqb c3u 66 &&
+                four_letter_kw_lp
+        then
+          (* "FSUB(" *)
+          tokenize_aux fuel' s len i5 (TFSub :: acc)
+        else if PrimInt63.eqb c0 70 && PrimInt63.eqb c1u 77 &&
+                PrimInt63.eqb c2u 85 && PrimInt63.eqb c3u 76 &&
+                four_letter_kw_lp
+        then
+          (* "FMUL(" *)
+          tokenize_aux fuel' s len i5 (TFMul :: acc)
+        else if PrimInt63.eqb c0 70 && PrimInt63.eqb c1u 68 &&
+                PrimInt63.eqb c2u 73 && PrimInt63.eqb c3u 86 &&
+                four_letter_kw_lp
+        then
+          (* "FDIV(" *)
+          tokenize_aux fuel' s len i5 (TFDiv :: acc)
+        else if PrimInt63.eqb c0 76 && PrimInt63.eqb c1u 69 &&
+                PrimInt63.eqb c2u 78 && three_letter_kw_lp
+        then
+          (* "LEN(" *)
+          tokenize_aux fuel' s len i4 (TLen :: acc)
         else if PrimInt63.eqb c0 86 && PrimInt63.eqb c1u 65 &&
                 PrimInt63.eqb c2u 82 && three_letter_kw_lp
         then
@@ -729,24 +955,24 @@ Fixpoint parse_top (fuel : nat) (toks : list token)
       match rest with
       | TEq :: rest' =>
         match parse_expr fuel' rest' with
-        | Some (rhs, rest'') => Some (EEq lhs rhs, rest'')
+        | Some (rhs, rest2) => Some (EEq lhs rhs, rest2)
         | None => None
         end
       | TLt :: rest' =>
         match parse_expr fuel' rest' with
-        | Some (rhs, rest'') => Some (ELt lhs rhs, rest'')
+        | Some (rhs, rest2) => Some (ELt lhs rhs, rest2)
         | None => None
         end
       | TGt :: rest' =>
         match parse_expr fuel' rest' with
-        | Some (rhs, rest'') => Some (EGt lhs rhs, rest'')
+        | Some (rhs, rest2) => Some (EGt lhs rhs, rest2)
         | None => None
         end
       | TNeq :: rest' =>
         (* `a <> b` desugars to `NOT(a = b)` so no new Expr constructor is
            required for the kernel; the surface change is parser-only. *)
         match parse_expr fuel' rest' with
-        | Some (rhs, rest'') => Some (ENot (EEq lhs rhs), rest'')
+        | Some (rhs, rest2) => Some (ENot (EEq lhs rhs), rest2)
         | None => None
         end
       | _ => Some (lhs, rest)
@@ -1035,6 +1261,140 @@ with parse_factor (fuel : nat) (toks : list token)
         end
       | _ => None
       end
+    (* Wall clock (nullary). *)
+    | TToday :: TRParen :: rest' => Some (ETodayF, rest')
+    | TNow :: TRParen :: rest' => Some (ENowF, rest')
+    (* Randomness.  RAND() and RANDBETWEEN(lo, hi) parse to the
+       unseeded forms; commit-time [subst_rand] bakes the draws. *)
+    | TRand :: TRParen :: rest' => Some (ERand, rest')
+    | TRandB :: rest =>
+      match parse_top fuel' rest with
+      | Some (lo, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (hi, TRParen :: rest2) =>
+          Some (ERandK 0%Z lo hi, rest2)
+        | _ => None
+        end
+      | _ => None
+      end
+    (* Explicit coercions. *)
+    | TToInt :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TRParen :: rest') => Some (EToInt a, rest')
+      | _ => None
+      end
+    | TToFloat :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TRParen :: rest') => Some (EToFloat a, rest')
+      | _ => None
+      end
+    | TToStr :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TRParen :: rest') => Some (EToStr a, rest')
+      | _ => None
+      end
+    | TToBool :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TRParen :: rest') => Some (EToBool a, rest')
+      | _ => None
+      end
+    | TToDate :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TRParen :: rest') => Some (EToDate a, rest')
+      | _ => None
+      end
+    (* #REF! *)
+    | TRefErr :: rest => Some (ERef ref_invalid, rest)
+    (* String operators with function syntax. *)
+    | TConcat :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (b, TRParen :: rest2) => Some (EConcat a b, rest2)
+        | _ => None
+        end
+      | _ => None
+      end
+    | TLen :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TRParen :: rest') => Some (ELen a, rest')
+      | _ => None
+      end
+    | TSubstr :: rest =>
+      (* SUBSTR(text, start(0-based), length) *)
+      match parse_top fuel' rest with
+      | Some (a, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (b, TComma :: rest2) =>
+          match parse_top fuel' rest2 with
+          | Some (c, TRParen :: rest3) => Some (ESubstr a b c, rest3)
+          | _ => None
+          end
+        | _ => None
+        end
+      | _ => None
+      end
+    (* Boolean-only operators. *)
+    | TBAnd :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (b, TRParen :: rest2) => Some (EBAnd a b, rest2)
+        | _ => None
+        end
+      | _ => None
+      end
+    | TBOr :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (b, TRParen :: rest2) => Some (EBOr a b, rest2)
+        | _ => None
+        end
+      | _ => None
+      end
+    | TBNot :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TRParen :: rest') => Some (EBNot a, rest')
+      | _ => None
+      end
+    (* Float-only arithmetic. *)
+    | TFAdd :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (b, TRParen :: rest2) => Some (EFAdd a b, rest2)
+        | _ => None
+        end
+      | _ => None
+      end
+    | TFSub :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (b, TRParen :: rest2) => Some (EFSub a b, rest2)
+        | _ => None
+        end
+      | _ => None
+      end
+    | TFMul :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (b, TRParen :: rest2) => Some (EFMul a b, rest2)
+        | _ => None
+        end
+      | _ => None
+      end
+    | TFDiv :: rest =>
+      match parse_top fuel' rest with
+      | Some (a, TComma :: rest1) =>
+        match parse_top fuel' rest1 with
+        | Some (b, TRParen :: rest2) => Some (EFDiv a b, rest2)
+        | _ => None
+        end
+      | _ => None
+      end
     (* Exact-match lookups. *)
     | TVLookup :: rest =>
       (* VLOOKUP(x, range, col[, mode]): a literal fourth argument of
@@ -1214,12 +1574,14 @@ Definition formula_depth_max : nat := 64%nat.
    depth.  Constant subtrees count as 1. *)
 Fixpoint expr_depth (e : Expr) : nat :=
   match e with
-  | EInt _ | ERef _ | EFloat _ | EStr _ | EBool _ => 1
+  | EInt _ | ERef _ | EFloat _ | EStr _ | EBool _
+  | ETodayF | ENowF | ERand => 1
   | ESum _ _ | EAvg _ _ | ECount _ _ | EMin _ _ | EMax _ _
   | ECountN _ _ | ECountA _ _
   | ESumIf _ _ _ _ _ | ECountIf _ _ _ _ | EAvgIf _ _ _ _ _
   | EVarSamp _ _ | EVarPop _ _ | EStdevSamp _ _ | EStdevPop _ _
   | EMedian _ _ | EModeV _ _ => 1
+  | ERandK _ a b => S (Nat.max (expr_depth a) (expr_depth b))
   | ERank x _ _ | EPercentile x _ _ | ENpvZ x _ _
   | EMatchV x _ _ | EMatchA x _ _ => S (expr_depth x)
   | EVLookup x _ _ i | EHLookup x _ _ i
@@ -1232,7 +1594,9 @@ Fixpoint expr_depth (e : Expr) : nat :=
   | EDate3 a b c | EDatedif a b c =>
     S (Nat.max (expr_depth a) (Nat.max (expr_depth b) (expr_depth c)))
   | ENot a | ELen a | EBNot a
-  | EUpper a | ELower a | ETrim a => S (expr_depth a)
+  | EUpper a | ELower a | ETrim a
+  | EToInt a | EToFloat a | EToStr a | EToBool a | EToDate a =>
+    S (expr_depth a)
   | EAdd a b | ESub a b | EMul a b | EDiv a b
   | EEq a b | ELt a b | EGt a b
   | EMod a b | EPow a b
@@ -1330,4 +1694,120 @@ Definition parse_int_literal (s : PrimString.string) : option Z :=
       else None
   | _ => None
   end.
+
+(* Standalone float literal for non-formula cell input: optional
+   surrounding whitespace, an optional leading minus, then digits with
+   a fraction and/or an exponent ("2.5", "-1e3", "6.02E+23"). *)
+Definition parse_float_literal (s : PrimString.string)
+    : option PrimFloat.float :=
+  let len := PrimString.length s in
+  let fuel := S (nat_of_int len) in
+  let i := skip_ws fuel s len 0 in
+  let '(neg, j) :=
+    if PrimInt63.ltb i len &&
+       PrimInt63.eqb (char_to_int (PrimString.get s i)) 45
+    then (true, PrimInt63.add i 1) else (false, i) in
+  if negb (PrimInt63.ltb j len && is_digit (PrimString.get s j)) then None
+  else
+    match classify_number fuel s len j with
+    | NumFloat e =>
+      if PrimInt63.leb len (skip_ws fuel s len e) then
+        let f := float_of_literal (PrimString.sub s j (PrimInt63.sub e j)) in
+        Some (if neg then PrimFloat.opp f else f)
+      else None
+    | NumInt | NumBad => None
+    end.
+
+(* TRUE / FALSE typed as plain text, in any case, with surrounding
+   whitespace allowed. *)
+Definition parse_bool_literal (s : PrimString.string) : option bool :=
+  let t := str_upper (str_trim s) in
+  if str_eqb t "TRUE" then Some true
+  else if str_eqb t "FALSE" then Some false
+  else None.
+
+Theorem parse_bool_literal_mixed_case :
+  parse_bool_literal " tRuE "%pstring = Some true.
+Proof. vm_compute. reflexivity. Qed.
+
+(* ----- Plain-text cell input ----- *)
+
+Fixpoint all_ws_aux (fuel : nat) (s : PrimString.string) (len i : int) : bool :=
+  match fuel with
+  | O => true
+  | S fuel' =>
+    if PrimInt63.ltb i len then
+      if is_space (PrimString.get s i)
+      then all_ws_aux fuel' s len (PrimInt63.add i 1)
+      else false
+    else true
+  end.
+
+Definition all_whitespace (s : PrimString.string) : bool :=
+  let len := PrimString.length s in
+  all_ws_aux (S (nat_of_int len)) s len 0.
+
+(* True when the text, after leading spaces, starts with '=', which
+   makes the input a formula. *)
+Definition starts_with_eq (s : PrimString.string) : bool :=
+  let len := PrimString.length s in
+  let fix find_first (fuel : nat) (i : int) : bool :=
+    match fuel with
+    | O => false
+    | S fuel' =>
+      if PrimInt63.ltb i len then
+        let c := char_to_int (PrimString.get s i) in
+        if PrimInt63.eqb c 32 then find_first fuel' (PrimInt63.add i 1)
+        else PrimInt63.eqb c 61
+      else false
+    end in
+  find_first (S (nat_of_int len)) 0.
+
+(* The formula body after the leading '=' (and any spaces before it). *)
+Definition strip_leading_eq (s : PrimString.string) : PrimString.string :=
+  let len := PrimString.length s in
+  let fix find_start (fuel : nat) (i : int) : int :=
+    match fuel with
+    | O => i
+    | S fuel' =>
+      if PrimInt63.ltb i len then
+        let c := char_to_int (PrimString.get s i) in
+        if PrimInt63.eqb c 32 then find_start fuel' (PrimInt63.add i 1)
+        else if PrimInt63.eqb c 61 then PrimInt63.add i 1
+        else i
+      else i
+    end in
+  let start := find_start (S (nat_of_int len)) 0 in
+  PrimString.sub s start (PrimInt63.sub len start).
+
+(* The cell that non-formula, non-blank text commits as: an integer,
+   a float, a YYYY-MM-DD date, a boolean, or otherwise the text itself.
+   CSV import classifies its fields the same way. *)
+Definition plain_cell (s : PrimString.string) : Cell :=
+  match parse_int_literal s with
+  | Some v => CLit v
+  | None =>
+    match parse_float_literal s with
+    | Some f => CFloat f
+    | None =>
+      match parse_date_literal s with
+      | Some d => CDate d
+      | None =>
+        match parse_bool_literal s with
+        | Some b => CBool b
+        | None => CStr s
+        end
+      end
+    end
+  end.
+
+(* True when typing [s] as plain text gives back the text cell [CStr s]:
+   it is not blank, is not a formula, and reads as no other literal. *)
+Definition plain_text_ok (s : PrimString.string) : bool :=
+  andb (negb (all_whitespace s))
+       (andb (negb (starts_with_eq s))
+             (match plain_cell s with
+              | CStr _ => true
+              | _ => false
+              end)).
 

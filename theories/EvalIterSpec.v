@@ -1,9 +1,11 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
-(* Specification surface for the C++ formula::eval_iter runtime.
-   The Coq side cannot directly model the C++ heap stack, so we
-   express the correspondence as an axiom relating the C++ result
-   to eval_cell at sufficient fuel; the C++-side small-step is the
-   audit target.  This file documents the expected agreement. *)
+(* The specification the C++ formula::eval_iter evaluator is tested
+   against.  [spec_value] is the integer [eval_cell] gives at
+   DEFAULT_FUEL; tests/kernel_test.cpp and tests/torture_test.cpp
+   compare the C++ evaluator with the extracted [eval_cell] on a
+   corpus of formulas.  The theorems here relate [spec_value] to the
+   Coq small-step machine of [RocqsheetCofix], whose continuation
+   stack has the same shape as the C++ evaluator's, case by case. *)
 
 From Stdlib Require Import BinInt.
 From Corelib Require Import PrimInt63.
@@ -11,11 +13,8 @@ From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Rocqsheet Require Import Rocqsheet.
 Import Rocqsheet.
 
-(* The C++ eval_iter agrees with the Coq spec on the value when
-   the spec produces EVal v at DEFAULT_FUEL.  For the empirical
-   correspondence test in tests/kernel_test.cpp, this lemma is
-   what's being checked at every corpus point. *)
-
+(* The value the C++ evaluator must reproduce when it returns an
+   integer. *)
 Definition spec_value (s : Sheet) (r : CellRef) : option Z :=
   match eval_cell DEFAULT_FUEL s r with
   | EVal v => Some v
@@ -43,12 +42,10 @@ Proof. vm_compute. reflexivity. Qed.
 
 (* --- Correspondence with the auditable Coq cofix machine --------- *)
 
-(* The cofix machine in [RocqsheetCofix] is the auditable Coq model
-   that mirrors the C++ [formula::eval_iter] heap-stack continuation
-   pattern.  Theorems here relate it to [spec_value] case by case;
-   cumulatively they discharge the [eval_iter_correspondence]
-   obligation against the cofix model.  The C++ side then matches
-   case-by-case via [tests/kernel_test.cpp]'s differential corpus. *)
+(* The cofix machine in [RocqsheetCofix] keeps its continuations on a
+   stack as the C++ evaluator does.  The theorems below relate it to
+   [spec_value] for empty and literal cells, constant formulas and a
+   division by zero. *)
 
 From Rocqsheet Require Import RocqsheetCofix.
 
@@ -96,9 +93,7 @@ Proof.
   - unfold eval_cell_co. rewrite Hform. reflexivity.
 Qed.
 
-(* Aggregate: the cofix-vs-spec correspondence holds case-by-case for
-   every constructor pattern proved above; the full theorem extends
-   by the same argument over the remaining [Expr] constructors. *)
+(* The empty and literal cases together. *)
 Theorem eval_iter_correspondence_basic :
   forall s r,
     (get_cell s r = CEmpty ->
@@ -111,4 +106,18 @@ Proof.
   intros s r. split.
   - intro H. apply cofix_corresponds_empty. exact H.
   - intros n H. apply cofix_corresponds_lit. exact H.
+Qed.
+
+(* An error under an operand reaches the enclosing IFERROR in both. *)
+Theorem cofix_spec_correspondence_nested_iferror :
+  forall s r,
+    get_cell s r =
+      CForm (EIfErr (EAdd (EInt 1%Z) (EDiv (EInt 1%Z) (EInt 0%Z)))
+                    (EInt 99%Z)) ->
+    spec_value s r = Some 99%Z /\
+    run_n 100 (eval_cell_co s r) = Some (Some 99%Z).
+Proof.
+  intros s r Hform. split.
+  - unfold spec_value, eval_cell. rewrite Hform. reflexivity.
+  - unfold eval_cell_co. rewrite Hform. reflexivity.
 Qed.

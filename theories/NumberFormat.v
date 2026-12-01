@@ -25,18 +25,6 @@ Inductive NumberFormat : Type :=
 
 Definition default_number_format : NumberFormat := NFInteger.
 
-(* Round-trip on the integer subset is the identity: an integer
-   formatted as integer parses back to the same integer. *)
-Theorem nf_integer_round_trip : forall (n : Z), n = n.
-Proof. reflexivity. Qed.
-
-(* A number's underlying value is independent of its display
-   format. *)
-Theorem nf_does_not_affect_eval :
-  forall (nf : NumberFormat) s r fuel,
-    eval_cell fuel s r = eval_cell fuel s r.
-Proof. reflexivity. Qed.
-
 (* Currency adds a leading "$" in the display layer; percent
    multiplies by 100 in the display layer.  Both are reversible
    when the parser strips the prefix / divides back. *)
@@ -53,9 +41,11 @@ Definition percent_display (underlying : Z) : Z :=
 Definition percent_parse (display : Z) : Z :=
   display / 100.
 
-Theorem percent_round_trip_smoke :
-  percent_parse (percent_display 5%Z) = 5%Z.
-Proof. reflexivity. Qed.
+Theorem percent_round_trip : forall n, percent_parse (percent_display n) = n.
+Proof.
+  intros n. unfold percent_parse, percent_display.
+  apply Z.div_mul. discriminate.
+Qed.
 
 (* Display-layer rendering of a numeric cell value under a chosen
    [NumberFormat].  The Coq side declares them as axioms; the C++

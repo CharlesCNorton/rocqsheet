@@ -5,14 +5,21 @@
 
 #include "rocqsheet.h"
 #include "../src/eval_iter.h"
+#include "../src/load_helpers.h"
 #include "../src/number_format_helpers.h"
+#include "../src/sheet_helpers.h"
+#include "../src/wall_clock_helpers.h"
 
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 using S = Rocqsheet;
@@ -49,9 +56,11 @@ void check_int(const char* tag, std::optional<int64_t> got, int64_t want) {
   } else { ++passes; }
 }
 
+// [S::set_cell] copies the whole sheet; the rvalue [set] at the same
+// index sets the cell in place when [s] is the array's only owner.
 S::Sheet put(S::Sheet s, int c, int r, S::Cell cell) {
-  return S::set_cell(std::move(s), S::CellRef{(int64_t)c, (int64_t)r},
-                     std::move(cell));
+  return std::move(s).set(S::cell_index(S::CellRef{(int64_t)c, (int64_t)r}),
+                          std::move(cell));
 }
 S::Sheet lit(S::Sheet s, int c, int r, int64_t n) {
   return put(std::move(s), c, r, S::Cell::clit(n));
@@ -68,21 +77,30 @@ std::string show(const S::EvalResult& r) {
   return "<other>";
 }
 
-// Compare specs.
+// Compare the iterative evaluator with the extracted spec: where the
+// spec finishes within fuel, an integer from the iterative evaluator
+// must be the spec's integer and an error the spec's error, and a
+// formula it does not carry is reported as such, never as an error.
 void agree_iter_vs_spec(const char* tag, const S::Sheet& sh,
                          const S::CellRef& r) {
-  auto spec = as_int(S::eval_cell(S::DEFAULT_FUEL, sh, r));
-  auto impl = formula::eval_iter(sh, r);
-  if (spec.has_value()) {
-    if (!impl.has_value() || *impl != *spec) {
-      std::printf("FAIL agree/%s: spec=%lld impl=%s\n", tag,
-                  (long long)*spec,
-                  impl ? std::to_string(*impl).c_str() : "None");
-      ++fails;
-    } else { ++passes; }
+  using K = formula::IterResult::Kind;
+  auto spec = S::eval_cell(S::DEFAULT_FUEL, sh, r);
+  auto impl = formula::eval_iter_ext(sh, r);
+  bool ok = true;
+  if (is_fuel(spec)) {
+    ok = true;
+  } else if (impl.kind == K::Int) {
+    auto v = as_int(spec);
+    ok = v.has_value() && *v == impl.value;
+  } else if (impl.kind == K::Err) {
+    ok = is_err(spec);
+  }
+  if (!ok) {
+    std::printf("FAIL agree/%s: spec=%s impl kind=%d value=%lld\n", tag,
+                show(spec).c_str(), static_cast<int>(impl.kind),
+                (long long)impl.value);
+    ++fails;
   } else {
-    // Spec returned EErr/EFuel. impl should also be nullopt (the iter
-    // contract is "EVal v means agreement"; non-EVal is unconstrained).
     ++passes;
   }
 }
@@ -232,7 +250,7 @@ void test_long_ref_chain() {
         S::Expr::eref(S::CellRef{(int64_t)((i - 1) / 200),
                                   (int64_t)((i - 1) % 200)}),
         S::Expr::eint(1));
-    s = form(s, c, r, std::move(e));
+    s = form(std::move(s), c, r, std::move(e));
   }
   int last_c = (N - 1) / 200;
   int last_r = (N - 1) % 200;
@@ -746,7 +764,7 @@ void test_correspondence_corpus() {
     // Fill a 6×6 block of literals (mostly 0..20, sometimes 0).
     for (int r = 0; r < 6; ++r)
       for (int c = 0; c < 6; ++c)
-        s = lit(s, c, r, rand_int(0, 20));
+        s = lit(std::move(s), c, r, rand_int(0, 20));
     // Build a random small expression using cells from the block.
     std::function<S::Expr(int)> mk;
     mk = [&](int depth) -> S::Expr {
@@ -775,7 +793,7 @@ void test_correspondence_corpus() {
     };
     auto e = mk(4);
     auto target = S::CellRef{6, 0};
-    s = form(s, 6, 0, std::move(e));
+    s = form(std::move(s), 6, 0, std::move(e));
     char tag[32];
     std::snprintf(tag, sizeof(tag), "rand/%d", trial);
     agree_iter_vs_spec(tag, s, target);
@@ -864,6 +882,397 @@ void test_nfdate_format() {
             "2026-06-04");
 }
 
+// Explicit coercions through the evaluator, including the
+// float-truncation FFI the Coq smokes cannot reduce.
+void test_coercions() {
+  auto ev = [](S::Expr e) {
+    auto s = form(S::new_sheet, 0, 0, std::move(e));
+    return S::eval_cell(S::DEFAULT_FUEL, s, S::CellRef{0, 0});
+  };
+  check_int("to_int/str", as_int(ev(S::Expr::etoint(S::Expr::estr("42")))), 42);
+  check_int("to_int/neg-str",
+            as_int(ev(S::Expr::etoint(S::Expr::estr("-7")))), -7);
+  check_int("to_int/bool", as_int(ev(S::Expr::etoint(S::Expr::ebool(true)))), 1);
+  check_int("to_int/float-trunc",
+            as_int(ev(S::Expr::etoint(S::Expr::efloat(2.9)))), 2);
+  check_int("to_int/float-trunc-neg",
+            as_int(ev(S::Expr::etoint(S::Expr::efloat(-2.9)))), -2);
+  check_int("to_int/float-nan",
+            as_int(ev(S::Expr::etoint(S::Expr::efloat(
+                std::numeric_limits<double>::quiet_NaN())))), 0);
+  check("to_int/bad-str",
+        is_err(ev(S::Expr::etoint(S::Expr::estr("4x")))));
+  check_int("to_date/str",
+            as_int(ev(S::Expr::etodate(S::Expr::estr("2026-06-04")))), 20608);
+  check("to_date/bad-str",
+        is_err(ev(S::Expr::etodate(S::Expr::estr("soon")))));
+  check_int("to_bool/int→int",
+            as_int(ev(S::Expr::etoint(
+                S::Expr::etobool(S::Expr::eint(5))))), 1);
+  {
+    auto r = ev(S::Expr::etostr(S::Expr::eint(-7)));
+    bool ok = std::holds_alternative<S::EvalResult::EValS>(r.v()) &&
+              std::get<S::EvalResult::EValS>(r.v()).d_a0 == "-7";
+    check("to_str/int", ok);
+  }
+  {
+    auto r = ev(S::Expr::etofloat(S::Expr::eint(9)));
+    bool ok = std::holds_alternative<S::EvalResult::EFVal>(r.v()) &&
+              std::get<S::EvalResult::EFVal>(r.v()).d_a0 == 9.0;
+    check("to_float/int", ok);
+  }
+  // The extracted str_to_date agrees with the proven Coq smokes.
+  check("str_to_date/extracted",
+        S::str_to_date("1970-01-01").has_value() &&
+            *S::str_to_date("1970-01-01") == 0);
+  check("str_to_date/rejects", !S::str_to_date("2026-02-29").has_value());
+}
+
+// NaN containment: NaN-producing float math is EErr; overflow
+// saturates to infinity and stays a value.
+void test_nan_policy() {
+  auto ev = [](S::Expr e) {
+    auto s = form(S::new_sheet, 0, 0, std::move(e));
+    return S::eval_cell(S::DEFAULT_FUEL, s, S::CellRef{0, 0});
+  };
+  check("nan/0div0",
+        is_err(ev(S::Expr::efdiv(S::Expr::efloat(0.0),
+                                 S::Expr::efloat(0.0)))));
+  check("nan/inf-minus-inf",
+        is_err(ev(S::Expr::efsub(
+            S::Expr::efdiv(S::Expr::efloat(1.0), S::Expr::efloat(0.0)),
+            S::Expr::efdiv(S::Expr::efloat(1.0), S::Expr::efloat(0.0))))));
+  {
+    auto r = ev(S::Expr::efdiv(S::Expr::efloat(1.0), S::Expr::efloat(0.0)));
+    bool ok = std::holds_alternative<S::EvalResult::EFVal>(r.v()) &&
+              std::isinf(std::get<S::EvalResult::EFVal>(r.v()).d_a0);
+    check("nan/1div0-is-inf", ok);
+  }
+  {
+    auto r = ev(S::Expr::efmul(S::Expr::efloat(1e308),
+                               S::Expr::efloat(1e308)));
+    bool ok = std::holds_alternative<S::EvalResult::EFVal>(r.v()) &&
+              std::isinf(std::get<S::EvalResult::EFVal>(r.v()).d_a0);
+    check("nan/overflow-saturates-inf", ok);
+  }
+}
+
+// Wall clock plumbing: the extracted TODAY / NOW read the same
+// helper this test calls directly.
+void test_wall_clock() {
+  auto ev = [](S::Expr e) {
+    auto s = form(S::new_sheet, 0, 0, std::move(e));
+    return as_int(S::eval_cell(S::DEFAULT_FUEL, s, S::CellRef{0, 0}));
+  };
+  auto today = ev(S::Expr::etodayf());
+  auto now = ev(S::Expr::enowf());
+  check("today/plumbed",
+        today.has_value() && *today == wall_clock_helpers::today_days());
+  check("today/sane", today.has_value() && *today > 20000 && *today < 40000);
+  // NOW lands on TODAY's calendar day modulo the UTC/local offset.
+  check("now/consistent-with-today",
+        now.has_value() && today.has_value() &&
+            std::llabs(*now / 86400 - *today) <= 1);
+}
+
+// Commit-level randomness: deterministic per (seed, cell), distinct
+// across cells and across draws inside one formula, in range, and
+// reproduced bit-identically by a save/load round trip.
+void test_rand_determinism() {
+  const S::CellRef a{0, 0}, b{1, 0};
+  auto ls1 = Edit::commit_to(State::initial_loop_state, a,
+                             "=RANDBETWEEN(1,1000000)");
+  auto v1 = as_int(S::eval_cell(S::DEFAULT_FUEL, ls1.ls_sheet, a));
+  auto ls2 = Edit::commit_to(State::initial_loop_state, a,
+                             "=RANDBETWEEN(1,1000000)");
+  auto v2 = as_int(S::eval_cell(S::DEFAULT_FUEL, ls2.ls_sheet, a));
+  check("rand/deterministic", v1.has_value() && v2.has_value() && *v1 == *v2);
+  check("rand/in-range", v1.has_value() && *v1 >= 1 && *v1 <= 1000000);
+  auto ls3 = Edit::commit_to(ls1, b, "=RANDBETWEEN(1,1000000)");
+  auto v3 = as_int(S::eval_cell(S::DEFAULT_FUEL, ls3.ls_sheet, b));
+  check("rand/distinct-cells",
+        v1.has_value() && v3.has_value() && *v1 != *v3);
+  // Two draws inside one formula differ.
+  auto ls4 = Edit::commit_to(State::initial_loop_state, a,
+                             "=RANDBETWEEN(1,1000000)-RANDBETWEEN(1,1000000)");
+  auto v4 = as_int(S::eval_cell(S::DEFAULT_FUEL, ls4.ls_sheet, a));
+  check("rand/distinct-draws", v4.has_value() && *v4 != 0);
+  // RAND() collapses to a float literal in [0, 1).
+  auto ls5 = Edit::commit_to(State::initial_loop_state, a, "=RAND()");
+  {
+    auto r = S::eval_cell(S::DEFAULT_FUEL, ls5.ls_sheet, a);
+    bool ok = std::holds_alternative<S::EvalResult::EFVal>(r.v());
+    double f = ok ? std::get<S::EvalResult::EFVal>(r.v()).d_a0 : -1.0;
+    check("rand/unit-float", ok && f >= 0.0 && f < 1.0);
+  }
+  // Save → load reproduces the draw: the cell line commits again under
+  // the same persisted seed and cell.
+  auto saved = SaveLoad::build_save_string(ls1);
+  auto reloaded = SaveLoad::load_text(State::initial_loop_state, saved,
+                                      "rocqsheet.txt");
+  auto v6 = as_int(S::eval_cell(S::DEFAULT_FUEL, reloaded.ls_sheet, a));
+  check("rand/save-load-reproduces",
+        v1.has_value() && v6.has_value() && *v1 == *v6);
+}
+
+// Validation rules at commit time plus their save-directive loaders.
+void test_validation_rules() {
+  const S::CellRef a{0, 0};
+  // D= loader installs an integer range on A1; W=/Z=/R= land too.
+  const std::string directives =
+      "R=777\nW=3,120\nZ=2,1\nD=0,0,B,1,5\n";
+  auto ls = SaveLoad::load_text(State::initial_loop_state, directives,
+                                "rocqsheet.txt");
+  check("directives/seed", ls.ls_seed == 777);
+  check("directives/freeze",
+        ls.ls_freeze.first == 2 && ls.ls_freeze.second == 1);
+  {
+    auto w = State::lookup_col_width(ls.ls_col_widths, 3);
+    check("directives/width", w.has_value() && *w == 120);
+  }
+  // In-range commit lands; out-of-range and non-integer are rejected
+  // with the sheet untouched.
+  auto ok_ls = Edit::commit_to(ls, a, "3");
+  check_int("validation/accepts",
+            as_int(S::eval_cell(S::DEFAULT_FUEL, ok_ls.ls_sheet, a)), 3);
+  auto bad_ls = Edit::commit_to(ok_ls, a, "9");
+  check_int("validation/rejects-keeps-cell",
+            as_int(S::eval_cell(S::DEFAULT_FUEL, bad_ls.ls_sheet, a)), 3);
+  auto txt_ls = Edit::commit_to(ok_ls, a, "abc");
+  check_int("validation/rejects-text",
+            as_int(S::eval_cell(S::DEFAULT_FUEL, txt_ls.ls_sheet, a)), 3);
+  // Clearing a validated cell always passes.
+  auto clr_ls = Edit::commit_to(ok_ls, a, "");
+  check_int("validation/clear-passes",
+            as_int(S::eval_cell(S::DEFAULT_FUEL, clr_ls.ls_sheet, a)), 0);
+  // Enumeration rules through the kernel-level checker.
+  {
+    auto rule = Validation::rule_of_text("Yes|No");
+    check("validation/enum-parses", rule.has_value());
+    if (rule.has_value()) {
+      check("validation/enum-hit",
+            Validation::check_rule(*rule, "Yes"));
+      check("validation/enum-miss",
+            !Validation::check_rule(*rule, "Maybe"));
+    }
+  }
+  // The validated workbook's save emits a D= line that re-loads.
+  auto saved = SaveLoad::build_save_string(ok_ls);
+  check("validation/saved-directive",
+        saved.find("D=0,0,B,1,5") != std::string::npos);
+  check("widths/saved-directive",
+        saved.find("W=3,120") != std::string::npos);
+  check("freeze/saved-directive",
+        saved.find("Z=2,1") != std::string::npos);
+  check("seed/saved-directive",
+        saved.find("R=777") != std::string::npos);
+  // A refused entry stays as the cell's pending input, not its content.
+  check("validation/refused-is-pending",
+        State::lookup_edit(bad_ls.ls_edit_buf, a).has_value() &&
+            *State::lookup_edit(bad_ls.ls_edit_buf, a) == "9");
+  check("validation/accepted-is-not-pending",
+        !State::lookup_edit(ok_ls.ls_edit_buf, a).has_value());
+}
+
+loop_state empty_book() {
+  return SaveLoad::load_text(State::initial_loop_state, "", "t.txt");
+}
+
+std::string src_at(const loop_state& ls, int c, int r) {
+  return State::show_cell(
+      S::get_cell(ls.ls_sheet, S::CellRef{(int64_t)c, (int64_t)r}));
+}
+
+// The formula bar's text for a cell commits back to the same cell:
+// printing the re-committed cell gives the same text and the same
+// value.
+void test_print_round_trip() {
+  const S::CellRef at{0, 4};
+  auto base = empty_book();
+  base = Edit::commit_to(base, S::CellRef{0, 0}, "3");
+  base = Edit::commit_to(base, S::CellRef{1, 0}, "4");
+  base = Edit::commit_to(base, S::CellRef{2, 0}, "1");
+  const char* inputs[] = {
+      "=(A1=B1)=C1", "=A1-(B1-C1)", "=-A1*B1", "=-(A1*B1)", "=2^3^2",
+      "=A1<>B1", "=IF(A1>0,\"a\"\"b\",1.5)", "=SUM(A1:C1)+COUNT(A1:C1)",
+      "=VLOOKUP(3,A1:C1,2,1)", "=#REF!+1", "=CONCAT(\"x\",TO_STR(A1))",
+      "=A1/B1", "=-2.5*A1", "=IFERROR(1/0,-1)", "42", "-7", "2.5", "1e+21",
+      "TRUE", "hello", "  spaced  ", "2026-06-04", "=\"123\"", "=\"=x\"",
+      "=TRUE", "=0.1+0.2", "-9223372036854775808"};
+  for (const char* in : inputs) {
+    auto ls1 = Edit::commit_to(base, at, in);
+    if (State::lookup_edit(ls1.ls_edit_buf, at).has_value()) {
+      std::printf("FAIL print-round-trip: %s did not commit\n", in);
+      ++fails;
+      continue;
+    }
+    const std::string text = src_at(ls1, 0, 4);
+    auto ls2 = Edit::commit_to(base, at, text);
+    const std::string again = src_at(ls2, 0, 4);
+    const std::string v1 = show(S::eval_cell(S::DEFAULT_FUEL, ls1.ls_sheet, at));
+    const std::string v2 = show(S::eval_cell(S::DEFAULT_FUEL, ls2.ls_sheet, at));
+    const bool same_kind =
+        S::get_cell(ls1.ls_sheet, at).v().index() ==
+        S::get_cell(ls2.ls_sheet, at).v().index();
+    if (text != again || v1 != v2 || !same_kind) {
+      std::printf("FAIL print-round-trip: %s -> [%s] -> [%s]\n", in,
+                  text.c_str(), again.c_str());
+      ++fails;
+    } else {
+      ++passes;
+    }
+  }
+  // Text that reads as another literal is kept as text.
+  {
+    auto ls1 = Edit::commit_to(base, at, "=\"123\"");
+    check("text-123 stays text",
+          std::holds_alternative<S::Cell::CStr>(S::get_cell(ls1.ls_sheet, at).v()));
+  }
+  // Plain input classifies like the CSV importer.
+  {
+    auto ls1 = Edit::commit_to(base, at, "2.5");
+    check("plain float",
+          std::holds_alternative<S::Cell::CFloat>(S::get_cell(ls1.ls_sheet, at).v()));
+    auto ls2 = Edit::commit_to(base, at, "true");
+    check("plain bool",
+          std::holds_alternative<S::Cell::CBool>(S::get_cell(ls2.ls_sheet, at).v()));
+    auto ls3 = Edit::commit_to(base, at, "hello world");
+    check("plain text",
+          std::holds_alternative<S::Cell::CStr>(S::get_cell(ls3.ls_sheet, at).v()));
+  }
+  // Mixed arithmetic promotes to float; IF on 0.0 takes the else branch;
+  // NOT of TRUE is 0.
+  {
+    auto ls1 = Edit::commit_to(base, at, "=1.5+1");
+    auto r = S::eval_cell(S::DEFAULT_FUEL, ls1.ls_sheet, at);
+    check("mixed add is float 2.5",
+          std::holds_alternative<S::EvalResult::EFVal>(r.v()) &&
+              std::get<S::EvalResult::EFVal>(r.v()).d_a0 == 2.5);
+    auto ls2 = Edit::commit_to(base, at, "=IF(0.0,1,2)");
+    check_int("IF on 0.0", as_int(S::eval_cell(S::DEFAULT_FUEL, ls2.ls_sheet, at)), 2);
+    auto ls3 = Edit::commit_to(base, at, "=NOT(TRUE)");
+    check_int("NOT(TRUE)", as_int(S::eval_cell(S::DEFAULT_FUEL, ls3.ls_sheet, at)), 0);
+  }
+}
+
+// Row and column edits move formulas, formats, validation rules and
+// merges with the cells, and undo puts all of them back.
+void test_grid_edits() {
+  auto ls = SaveLoad::load_text(
+      State::initial_loop_state,
+      "1,0,=A3*2\n0,2,21\n2,0,=SUM(A1:A5)\n"
+      "F=0,2,1,0,0,0,I\nD=0,2,B,0,100\nM=0,4,1,4\n",
+      "t.txt");
+  const S::CellRef b1{1, 0}, a3{0, 2}, a4{0, 3};
+  check_int("grid/before", as_int(S::eval_cell(S::DEFAULT_FUEL, ls.ls_sheet, b1)), 42);
+  auto ins = Edit::do_insert_row(State::select_cell(ls, S::CellRef{0, 1}));
+  check("grid/insert moves ref", src_at(ins, 1, 0) == "=A4*2");
+  check_int("grid/insert keeps value",
+            as_int(S::eval_cell(S::DEFAULT_FUEL, ins.ls_sheet, b1)), 42);
+  check("grid/insert widens range", src_at(ins, 2, 0) == "=SUM(A1:A6)");
+  check("grid/insert moves format",
+        Formatting::lookup_format(ins.ls_formats, a4).fmt_bold &&
+            !Formatting::lookup_format(ins.ls_formats, a3).fmt_bold);
+  check("grid/insert moves rule",
+        Validation::lookup_validation(ins.ls_validation, a4).has_value() &&
+            !Validation::lookup_validation(ins.ls_validation, a3).has_value());
+  {
+    using Cons = std::remove_reference_t<decltype(ins.ls_merges)>::Cons;
+    bool ok = std::holds_alternative<Cons>(ins.ls_merges.v());
+    if (ok) {
+      const auto& m = std::get<Cons>(ins.ls_merges.v()).d_a0;
+      ok = m.first.ref_row == 5 && m.second.ref_row == 5;
+    }
+    check("grid/insert moves merge", ok);
+  }
+  auto undone = Edit::do_undo(ins);
+  check("grid/undo restores ref", src_at(undone, 1, 0) == "=A3*2");
+  check("grid/undo restores format",
+        Formatting::lookup_format(undone.ls_formats, a3).fmt_bold);
+  auto redone = Edit::do_redo(undone);
+  check("grid/redo", src_at(redone, 1, 0) == "=A4*2");
+  // Deleting the referenced row leaves #REF!, an error.
+  auto del = Edit::do_delete_row(State::select_cell(ls, a3));
+  check("grid/delete breaks ref", src_at(del, 1, 0) == "=#REF!*2");
+  check("grid/delete ref is error",
+        is_err(S::eval_cell(S::DEFAULT_FUEL, del.ls_sheet, b1)));
+  check("grid/delete drops rule",
+        !Validation::lookup_validation(del.ls_validation, a3).has_value());
+  // A column insert before column A moves every reference right.
+  auto col = Edit::do_insert_col(State::select_cell(ls, S::CellRef{0, 0}));
+  check("grid/insert col", src_at(col, 2, 0) == "=B3*2");
+  // Swap moves a row's format with it.
+  auto sw = Edit::do_swap_with_next_row(State::select_cell(ls, a3));
+  check("grid/swap moves format",
+        Formatting::lookup_format(sw.ls_formats, a4).fmt_bold);
+}
+
+// A save holds every sheet, name, cell, setting and pending entry, and
+// loading it gives a workbook that saves to the same text.
+void test_save_load_round_trip() {
+  auto ls = empty_book();
+  ls.ls_sheet = S::set_cell(ls.ls_sheet, S::CellRef{0, 0},
+                            S::Cell::cstr("a\nb\\c\r"));
+  ls = Edit::commit_to(ls, S::CellRef{1, 0}, "=\"123\"");
+  ls = Edit::commit_to(ls, S::CellRef{2, 0}, "=\"=x\"");
+  ls = Edit::commit_to(ls, S::CellRef{3, 0}, "0.1");
+  ls = Edit::commit_to(ls, S::CellRef{4, 0}, "TRUE");
+  ls = Edit::commit_to(ls, S::CellRef{5, 0}, "2026-06-04");
+  ls = Edit::commit_to(ls, S::CellRef{6, 0}, "=CONCAT(\"a\"\"b\",\"c\")");
+  ls = Edit::commit_to(ls, S::CellRef{7, 0}, "-9223372036854775808");
+  // An empty sheet with a name of its own, then sheet 2 active.
+  ls = Edit::switch_to_sheet(ls, 3);
+  ls = State::do_rename_sheet(ls, "Notes");
+  ls = Edit::switch_to_sheet(ls, 2);
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "7");
+  ls = Edit::commit_to(ls, S::CellRef{1, 1}, "=1+");
+  const std::string text = SaveLoad::build_save_string(ls);
+  auto back = SaveLoad::load_text(State::initial_loop_state, text, "t.txt");
+  check("save/active sheet", back.ls_active == 2);
+  check("save/renamed empty sheet",
+        State::list_nth_string(back.ls_sheet_names, 3u, "") == "Notes");
+  check("save/pending input",
+        State::lookup_edit(back.ls_edit_buf, S::CellRef{1, 1}).has_value() &&
+            *State::lookup_edit(back.ls_edit_buf, S::CellRef{1, 1}) == "=1+");
+  check("save/clean after load", !back.ls_dirty);
+  check("save/no undo after load",
+        std::holds_alternative<std::remove_reference_t<decltype(back.ls_undo)>::Nil>(
+            back.ls_undo.v()));
+  check("save/idempotent", SaveLoad::build_save_string(back) == text);
+  auto sheet0 = Edit::switch_to_sheet(back, 0);
+  check("save/newline text",
+        std::holds_alternative<S::Cell::CStr>(
+            S::get_cell(sheet0.ls_sheet, S::CellRef{0, 0}).v()) &&
+            std::get<S::Cell::CStr>(
+                S::get_cell(sheet0.ls_sheet, S::CellRef{0, 0}).v()).d_a0 ==
+                "a\nb\\c\r");
+  for (int c = 1; c <= 7; ++c) {
+    const std::string tag = "save/cell " + std::to_string(c);
+    check(tag.c_str(), src_at(sheet0, c, 0) == src_at(Edit::switch_to_sheet(ls, 0), c, 0));
+  }
+  // Loading replaces the workbook: the demo's second sheet is gone.
+  auto demo_sheet1 = Edit::lookup_sheet_or_new(back.ls_other_sheets, 1);
+  check("load/replaces demo", sheet_helpers::all_empty(demo_sheet1, S::GRID_SIZE));
+  check("load/escape round trip",
+        load_helpers::unescape(load_helpers::escape("x\\n\n\r\\")) == "x\\n\n\r\\");
+}
+
+// CSV export writes values with formulas evaluated and quotes fields;
+// HTML export builds a document.
+void test_exports() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "1.5");
+  ls = Edit::commit_to(ls, S::CellRef{1, 0}, "a,b");
+  ls = Edit::commit_to(ls, S::CellRef{0, 1}, "=A1*2");
+  ls = Edit::commit_to(ls, S::CellRef{1, 1}, "=1/0");
+  check("csv/export", Csv::to_csv(ls.ls_sheet) == "1.5,\"a,b\"\n3.0,#ERR\n");
+  const std::string html = Html::to_html(ls);
+  check("html/export",
+        html.find("<td>1.5</td>") != std::string::npos &&
+            html.find("<td>a,b</td>") != std::string::npos &&
+            html.find("#ERR") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -893,6 +1302,15 @@ int main() {
   test_correspondence_corpus();
   test_parser_extra();
   test_workbook_invariants();
+  test_coercions();
+  test_nan_policy();
+  test_wall_clock();
+  test_rand_determinism();
+  test_validation_rules();
+  test_print_round_trip();
+  test_grid_edits();
+  test_save_load_round_trip();
+  test_exports();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

@@ -85,25 +85,32 @@ CoFixpoint run_app (ls : loop_state) : itree imguiE c_int :=
   if quit then Ret c_zero
   else Tau (run_app ls').
 
+(* Arm the recovery prompt when the document's autosave is newer than
+   the document, then run the frame loop.  The binary performs the same
+   two steps from C++: it calls [startup_check] and then drives
+   [process_frame] from its own loop, since the extracted [run_app]
+   grows the stack every frame.  The step into the loop is a [Tau]: a
+   continuation that is [run_app] alone extracts as a call of [run_app]
+   with no arguments. *)
 Definition rocqsheet_run : itree imguiE c_int :=
-  (* When an autosave outlives the last user save (a crash or
-     kill landed between saves), arm the recovery modal before the
-     first frame. *)
-  rec <- file_newer autosave_path save_path ;;
-  (if rec then modal_open "Recover autosave?" else Ret tt) ;;
-  run_app initial_loop_state.
+  ls <- startup_check initial_loop_state ;;
+  Tau (run_app ls).
 
 Crane Extraction "rocqsheet" rocqsheet_run smoke eval_cell
   parse_formula parse_int_literal replace_int_in_expr
   Shift.insert_row Shift.delete_row Shift.insert_col Shift.delete_col
   Sorting.swap_rows
-  (* The status-bar aggregate's per-cell step and seed are reached
-     only from the iterative C++ override, so they must be explicit
-     extraction roots or the emitter prunes them. *)
+  (* Functions reached only from the C++ loops that replace a Coq
+     recursion are extraction roots, or the emitter prunes them: the
+     status-bar step, the CSV scanner step, the grid-edit cell and
+     reference maps, and the save-file line step. *)
   Render.agg_cell_step Render.empty_agg
-  (* Likewise the CSV scanner step, reached only from the
-     csv_helpers::run_impl loop. *)
-  Csv.csv_step Csv.csv_import.
+  Csv.csv_step Csv.csv_import
+  Shift.ge_cell_at Shift.adjust_refs
+  SaveLoad.load_line
+  (* The binary's entry points around [process_frame]. *)
+  SaveLoad.load_text SaveLoad.startup_check SaveLoad.request_open
+  Render.status_bar_text Csv.to_csv.
 
 (* --- Loop-state correctness ------------------------------------- *)
 
@@ -121,10 +128,14 @@ Inductive pure_edit_step : loop_state -> loop_state -> Prop :=
 
 Theorem do_clear_state :
   forall ls,
-    ls_selected (do_clear ls) = None
+    ls_sheet (do_clear ls) = new_sheet
     /\ ls_edit_buf (do_clear ls) = nil
-    /\ ls_parse_errs (do_clear ls) = nil.
-Proof. intros. unfold do_clear. simpl. repeat split. Qed.
+    /\ ls_parse_errs (do_clear ls) = nil
+    /\ ls_dirty (do_clear ls) = true.
+Proof.
+  intros. unfold do_clear, commit_doc, restore, doc_cells. cbn.
+  repeat split.
+Qed.
 
 Theorem select_cell_preserves_fields :
   forall ls r,
@@ -142,14 +153,31 @@ Theorem update_fbar_preserves_fields :
     /\ ls_edit_buf (update_fbar ls s') = ls_edit_buf ls.
 Proof. intros. unfold update_fbar. simpl. repeat split. Qed.
 
-Theorem do_undo_then_redo_recovers_sheet :
-  forall ls prev desc rest,
-    ls_undo ls = (prev, desc) :: rest ->
-    ls_sheet (do_redo (do_undo ls)) = ls_sheet ls.
+Theorem do_undo_then_redo_recovers_document :
+  forall ls u rest,
+    ls_undo ls = u :: rest ->
+    let ls' := do_redo (do_undo ls) in
+    ls_sheet ls' = ls_sheet ls
+    /\ ls_edit_buf ls' = ls_edit_buf ls
+    /\ ls_formats ls' = ls_formats ls
+    /\ ls_merges ls' = ls_merges ls
+    /\ ls_validation ls' = ls_validation ls.
 Proof.
-  intros ls prev desc rest Hu.
-  unfold do_undo, do_redo. rewrite Hu. simpl.
-  reflexivity.
+  intros ls u rest Hu. cbv zeta.
+  unfold do_undo. rewrite Hu. unfold do_redo, restore. cbn.
+  repeat split.
+Qed.
+
+(* Undo gives back the document the latest snapshot recorded. *)
+Theorem do_undo_restores_snapshot :
+  forall ls u rest,
+    ls_undo ls = u :: rest ->
+    ls_sheet (do_undo ls) = ue_sheet u
+    /\ ls_merges (do_undo ls) = ue_merges u
+    /\ ls_undo (do_undo ls) = rest.
+Proof.
+  intros ls u rest Hu. unfold do_undo. rewrite Hu. unfold restore. cbn.
+  repeat split.
 Qed.
 
 Theorem do_right_unselected_noop : forall ls,
@@ -205,8 +233,3 @@ Proof. vm_compute. reflexivity. Qed.
 Theorem cell_col_of_concrete_smoke :
   cell_col_of (mkRef 5%uint63 7%uint63) = 5%uint63.
 Proof. vm_compute. reflexivity. Qed.
-
-Theorem process_frame_well_typed :
-  forall ls, exists (k : itree imguiE (bool * loop_state)),
-    process_frame ls = k.
-Proof. intros ls. exists (process_frame ls). reflexivity. Qed.

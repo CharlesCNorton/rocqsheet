@@ -45,6 +45,29 @@ Proof.
     + apply insert_z_perm.
 Qed.
 
+Lemma insert_z_sorted : forall n xs,
+  Sorted Z.le xs -> Sorted Z.le (insert_z n xs).
+Proof.
+  intros n xs H. induction H as [|x rest Hs IH Hhd]; simpl.
+  - repeat constructor.
+  - destruct (Z.leb n x) eqn:E.
+    + apply Z.leb_le in E.
+      constructor; [constructor; assumption | constructor; exact E].
+    + apply Z.leb_gt in E. constructor; [exact IH|].
+      destruct rest as [|y rest']; simpl.
+      * constructor. lia.
+      * destruct (Z.leb n y); constructor.
+        -- lia.
+        -- inversion Hhd. assumption.
+Qed.
+
+Theorem isort_sorted : forall xs, Sorted Z.le (isort xs).
+Proof.
+  induction xs as [|x rest IH]; simpl.
+  - constructor.
+  - apply insert_z_sorted. exact IH.
+Qed.
+
 Theorem isort_smoke :
   isort [3; 1; 4; 1; 5; 9; 2; 6]%Z = [1; 1; 2; 3; 4; 5; 6; 9]%Z.
 Proof. vm_compute. reflexivity. Qed.

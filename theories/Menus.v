@@ -19,8 +19,9 @@ Import Rocqsheet.
 Open Scope itree_scope.
 Local Open Scope pstring_scope.
 
-(* Walk the recent-paths list and render one menu item per
-   entry, dispatching to [do_load_recent] on click. *)
+(* Walk the recent-paths list and render one menu item per entry,
+   opening it on click (after the unsaved-changes prompt when the
+   workbook is dirty). *)
 Fixpoint recent_menu_items
     (ls : loop_state) (xs : list PrimString.string)
   : itree imguiE loop_state :=
@@ -28,18 +29,19 @@ Fixpoint recent_menu_items
   | nil => Ret ls
   | p :: rest =>
     clicked <- imgui_menu_item p true ;;
-    ls' <- (if clicked then do_load_recent ls p else Ret ls) ;;
+    ls' <- (if clicked then request_open ls p else Ret ls) ;;
     recent_menu_items ls' rest
   end.
 
 Definition file_menu (ls : loop_state) : itree imguiE loop_state :=
   new_clicked <- imgui_menu_item "New" true ;;
   let ls0 := cond_apply new_clicked do_clear ls in
-  save_clicked <- imgui_menu_item "Save" true ;;
+  save_clicked <- imgui_menu_item "Save (Ctrl+S)" true ;;
   ls1 <- (if save_clicked then do_save ls0 else Ret ls0) ;;
   save_as_clicked <- imgui_menu_item "Save As (formula bar = path)" true ;;
   ls1a <- (if save_as_clicked then do_save_as ls1 else Ret ls1) ;;
-  load_clicked <- imgui_menu_item "Open" true ;;
+  (* Open reads the document from disk again. *)
+  load_clicked <- imgui_menu_item "Open (Ctrl+O)" true ;;
   ls2 <- (if load_clicked then do_load ls1a else Ret ls1a) ;;
   (* Open Recent submenu. *)
   recent_open <- imgui_begin_menu "Open Recent" ;;
@@ -76,9 +78,9 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls_r := cond_apply r_clicked do_redo ls_u in
   let has_sel :=
     match ls_selected ls_r with Some _ => true | _ => false end in
-  c_clicked <- imgui_menu_item "Copy" has_sel ;;
+  c_clicked <- imgui_menu_item "Copy (Ctrl+C)" has_sel ;;
   _ <- (if c_clicked then do_copy ls_r else Ret tt) ;;
-  v_clicked <- imgui_menu_item "Paste" has_sel ;;
+  v_clicked <- imgui_menu_item "Paste (Ctrl+V)" has_sel ;;
   ls_p <- (if v_clicked then do_paste ls_r else Ret ls_r) ;;
   ins_clicked <- imgui_menu_item "Insert Row" has_sel ;;
   let ls_i := cond_apply ins_clicked do_insert_row ls_p in
@@ -99,7 +101,21 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
   (* Sheet rename through the same modal framework. *)
   ren_clicked <- imgui_menu_item "Rename Active Sheet..." true ;;
   (if ren_clicked then modal_open "Rename Sheet" else Ret tt) ;;
-  Ret ls_m.
+  (* New RAND / RANDBETWEEN commits draw from a wall-clock-derived
+     seed after this; existing cells keep their baked draws. *)
+  rs_clicked <- imgui_menu_item "Reseed Randomness" true ;;
+  let ls_rs := cond_apply rs_clicked do_reseed ls_m in
+  Ret ls_rs.
+
+(* Data menu: per-cell validation rules. *)
+Definition data_menu (ls : loop_state) : itree imguiE loop_state :=
+  let has_sel :=
+    match ls_selected ls with Some _ => true | _ => false end in
+  set_clicked <- imgui_menu_item "Set Validation Rule..." has_sel ;;
+  (if set_clicked then modal_open "Validation Rule" else Ret tt) ;;
+  clr_clicked <- imgui_menu_item "Clear Validation Rule" has_sel ;;
+  let ls1 := cond_apply clr_clicked do_clear_validation ls in
+  Ret ls1.
 
 (* View menu: Show Formulas + Auto-Recalc toggles, Zoom controls. *)
 Definition view_menu (ls : loop_state) : itree imguiE loop_state :=
@@ -125,7 +141,15 @@ Definition view_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls4 := cond_apply zo_clicked do_zoom_out ls3 in
   zr_clicked <- imgui_menu_item "Reset Zoom (Ctrl+0)"%pstring true ;;
   let ls5 := cond_apply zr_clicked do_zoom_reset ls4 in
-  Ret ls5.
+  let has_sel :=
+    match ls_selected ls5 with Some _ => true | _ => false end in
+  frz_clicked <- imgui_menu_item "Freeze Panes At Selection" has_sel ;;
+  let ls6 := cond_apply frz_clicked do_freeze_at_selection ls5 in
+  unf_clicked <- imgui_menu_item "Unfreeze Panes" true ;;
+  let ls7 := cond_apply unf_clicked do_unfreeze ls6 in
+  cw_clicked <- imgui_menu_item "Set Column Width..." has_sel ;;
+  (if cw_clicked then modal_open "Column Width" else Ret tt) ;;
+  Ret ls7.
 
 Definition render_menu_bar (ls : loop_state) : itree imguiE loop_state :=
   open <- imgui_begin_menu_bar ;;
@@ -136,12 +160,16 @@ Definition render_menu_bar (ls : loop_state) : itree imguiE loop_state :=
             else Ret ls) ;;
     edit_open <- imgui_begin_menu "Edit" ;;
     ls2 <- (if edit_open then
-              ls'' <- edit_menu ls1 ;; imgui_end_menu ;; Ret ls''
+              ls_e <- edit_menu ls1 ;; imgui_end_menu ;; Ret ls_e
             else Ret ls1) ;;
+    data_open <- imgui_begin_menu "Data" ;;
+    ls2d <- (if data_open then
+               ls_d <- data_menu ls2 ;; imgui_end_menu ;; Ret ls_d
+             else Ret ls2) ;;
     view_open <- imgui_begin_menu "View" ;;
     ls3 <- (if view_open then
-              ls''' <- view_menu ls2 ;; imgui_end_menu ;; Ret ls'''
-            else Ret ls2) ;;
+              ls_v <- view_menu ls2d ;; imgui_end_menu ;; Ret ls_v
+            else Ret ls2d) ;;
     imgui_end_menu_bar ;;
     Ret ls3
   else Ret ls.

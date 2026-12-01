@@ -141,24 +141,43 @@ Definition do_cut (ls : loop_state) : itree imguiE loop_state :=
     Ret (commit_to ls r "")
   end.
 
+(* [ls] with the view settings replaced.  They are not saved, so the
+   workbook does not become dirty. *)
+Definition set_view (ls : loop_state) (show : bool) (zoom : Z) (auto : bool)
+  : loop_state :=
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := show;
+     ls_zoom := zoom;
+     ls_auto_recalc := auto;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_sel_anchor := ls_sel_anchor ls;
+     ls_dirty := ls_dirty ls;
+     ls_path := ls_path ls;
+     ls_rev := ls_rev ls |}.
+
 (* Toggle Show Formulas render mode. *)
 Definition do_toggle_show_formulas (ls : loop_state) : loop_state :=
-  mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (ls_undo ls) (ls_redo ls) (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls)
-         (negb (ls_show_formulas ls)) (ls_zoom ls) (ls_auto_recalc ls) (ls_dirty ls).
+  set_view ls (negb (ls_show_formulas ls)) (ls_zoom ls) (ls_auto_recalc ls).
 
 (* Toggle Auto-Recalc. *)
 Definition do_toggle_auto_recalc (ls : loop_state) : loop_state :=
-  mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (ls_undo ls) (ls_redo ls) (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls)
-         (ls_show_formulas ls) (ls_zoom ls) (negb (ls_auto_recalc ls))
-         (ls_dirty ls).
+  set_view ls (ls_show_formulas ls) (ls_zoom ls) (negb (ls_auto_recalc ls)).
 
 (* Zoom helpers.  Clamp to [50, 300] in steps of 10. *)
 Definition zoom_min : Z := 50%Z.
@@ -171,96 +190,90 @@ Definition clamp_zoom (z : Z) : Z :=
   else z.
 
 Definition do_zoom_in (ls : loop_state) : loop_state :=
-  mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (ls_undo ls) (ls_redo ls) (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls)
-         (ls_show_formulas ls)
-         (clamp_zoom (Z.add (ls_zoom ls) zoom_step))
-         (ls_auto_recalc ls) (ls_dirty ls).
+  set_view ls (ls_show_formulas ls)
+    (clamp_zoom (Z.add (ls_zoom ls) zoom_step)) (ls_auto_recalc ls).
 
 Definition do_zoom_out (ls : loop_state) : loop_state :=
-  mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (ls_undo ls) (ls_redo ls) (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls)
-         (ls_show_formulas ls)
-         (clamp_zoom (Z.sub (ls_zoom ls) zoom_step))
-         (ls_auto_recalc ls) (ls_dirty ls).
+  set_view ls (ls_show_formulas ls)
+    (clamp_zoom (Z.sub (ls_zoom ls) zoom_step)) (ls_auto_recalc ls).
 
 Definition do_zoom_reset (ls : loop_state) : loop_state :=
-  mkLoop (ls_sheet ls) (ls_selected ls) (ls_fbar_text ls)
-         (ls_edit_buf ls) (ls_parse_errs ls)
-         (ls_undo ls) (ls_redo ls) (ls_formats ls)
-         (ls_other_sheets ls) (ls_active ls) (ls_charts ls)
-         (ls_merges ls) (ls_sheet_names ls)
-         (ls_show_formulas ls) 100%Z (ls_auto_recalc ls) (ls_dirty ls).
+  set_view ls (ls_show_formulas ls) 100%Z (ls_auto_recalc ls).
 
-(* Commit the current edit, then advance
-   the selection one column right.  See [handle_shortcuts] below. *)
-Definition tab_commit_advance (ls : loop_state) : loop_state :=
-  advance_after_tab (do_commit ls).
-
+(* Keyboard shortcuts.  While a text field or a prompt has the
+   keyboard ([want_text_input]), keys that act on the grid (arrows,
+   Home / End / PageUp / PageDown, Tab, Delete, the clipboard and undo
+   keys, and the row and column edits) are left to it; the file, view
+   and prompt shortcuts work either way. *)
 Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
+  typing <- want_text_input ;;
+  let grid := negb typing in
   z <- ctrl_key_pressed "z" ;;
-  let ls1 := cond_apply z do_undo ls in
+  let ls1 := cond_apply (andb grid z) do_undo ls in
   y <- ctrl_key_pressed "y" ;;
-  let ls2 := cond_apply y do_redo ls1 in
+  let ls2 := cond_apply (andb grid y) do_redo ls1 in
   n <- ctrl_key_pressed "n" ;;
-  let ls3 := cond_apply n do_clear ls2 in
+  let ls3 := cond_apply (andb grid n) do_clear ls2 in
   up <- key_pressed "Up" ;;
-  let ls4 := cond_apply up do_up ls3 in
+  let ls4 := cond_apply (andb grid up) do_up ls3 in
   dn <- key_pressed "Down" ;;
-  let ls5 := cond_apply dn do_down ls4 in
+  let ls5 := cond_apply (andb grid dn) do_down ls4 in
   lf <- key_pressed "Left" ;;
-  let ls6 := cond_apply lf do_left ls5 in
+  let ls6 := cond_apply (andb grid lf) do_left ls5 in
   rt <- key_pressed "Right" ;;
-  let ls7 := cond_apply rt do_right ls6 in
+  let ls7 := cond_apply (andb grid rt) do_right ls6 in
   i <- ctrl_key_pressed "i" ;;
-  let ls8 := cond_apply i do_insert_row ls7 in
+  let ls8 := cond_apply (andb grid i) do_insert_row ls7 in
   d <- ctrl_key_pressed "d" ;;
-  let ls9 := cond_apply d do_delete_row ls8 in
+  let ls9 := cond_apply (andb grid d) do_delete_row ls8 in
   t <- ctrl_key_pressed "t" ;;
-  let ls10 := cond_apply t do_swap_with_next_row ls9 in
+  let ls10 := cond_apply (andb grid t) do_swap_with_next_row ls9 in
   m <- ctrl_key_pressed "m" ;;
-  let ls11 := cond_apply m do_merge_right ls10 in
-  (* Ctrl+H opens the Find / Replace modal; the per-frame
-     modal pump in process_frame applies the committed pair. *)
+  let ls11 := cond_apply (andb grid m) do_merge_right ls10 in
+  (* Ctrl+H opens the Find / Replace prompt; the per-frame modal pump
+     applies the committed pair. *)
   h <- ctrl_key_pressed "h" ;;
   (if h then modal_open "Find / Replace" else Ret tt) ;;
-  let ls12 := ls11 in
   p <- ctrl_key_pressed "p" ;;
-  ls13 <- (if p then do_pdf_export ls12 else Ret ls12) ;;
+  ls13 <- (if p then do_pdf_export ls11 else Ret ls11) ;;
   shift_s <- ctrl_shift_key_pressed "s" ;;
   ls14 <- (if shift_s then do_save_as ls13 else Ret ls13) ;;
-  (* Home / End / PageUp / PageDown. *)
   pu <- key_pressed "PageUp" ;;
-  let ls15 := cond_apply pu do_page_up ls14 in
+  let ls15 := cond_apply (andb grid pu) do_page_up ls14 in
   pd <- key_pressed "PageDown" ;;
-  let ls16 := cond_apply pd do_page_down ls15 in
+  let ls16 := cond_apply (andb grid pd) do_page_down ls15 in
   hk <- key_pressed "Home" ;;
-  let ls17 := cond_apply hk do_home ls16 in
+  let ls17 := cond_apply (andb grid hk) do_home ls16 in
   ek <- key_pressed "End" ;;
-  let ls18 := cond_apply ek do_end ls17 in
-  (* Ctrl+arrow jumps to next non-empty cell. *)
+  let ls18 := cond_apply (andb grid ek) do_end ls17 in
+  (* Ctrl+arrow jumps to the next non-empty cell. *)
   cu <- ctrl_arrow_pressed "Up" ;;
-  let ls19 := cond_apply cu do_ctrl_up ls18 in
+  let ls19 := cond_apply (andb grid cu) do_ctrl_up ls18 in
   cd <- ctrl_arrow_pressed "Down" ;;
-  let ls20 := cond_apply cd do_ctrl_down ls19 in
+  let ls20 := cond_apply (andb grid cd) do_ctrl_down ls19 in
   cl <- ctrl_arrow_pressed "Left" ;;
-  let ls21 := cond_apply cl do_ctrl_left ls20 in
+  let ls21 := cond_apply (andb grid cl) do_ctrl_left ls20 in
   cr <- ctrl_arrow_pressed "Right" ;;
-  let ls22 := cond_apply cr do_ctrl_right ls21 in
+  let ls22 := cond_apply (andb grid cr) do_ctrl_right ls21 in
   (* Delete clears the selected cell; Ctrl+X copies then clears. *)
   del <- key_pressed "Delete" ;;
-  let ls23 := cond_apply del do_clear_cell ls22 in
+  let ls23 := cond_apply (andb grid del) do_clear_cell ls22 in
   x <- ctrl_key_pressed "x" ;;
-  ls24 <- (if x then do_cut ls23 else Ret ls23) ;;
+  ls24 <- (if andb grid x then do_cut ls23 else Ret ls23) ;;
+  (* Ctrl+C copies the selected cell's text; Ctrl+V puts the clipboard
+     in the formula bar. *)
+  c <- ctrl_key_pressed "c" ;;
+  (if andb grid c then do_copy ls24 else Ret tt) ;;
+  v <- ctrl_key_pressed "v" ;;
+  ls24v <- (if andb grid v then do_paste ls24 else Ret ls24) ;;
+  (* Ctrl+S saves the document; Ctrl+O opens it again from disk. *)
+  s <- ctrl_key_pressed "s" ;;
+  ls24s <- (if s then do_save ls24v else Ret ls24v) ;;
+  o <- ctrl_key_pressed "o" ;;
+  ls24o <- (if o then do_load ls24s else Ret ls24s) ;;
   (* Ctrl+` toggles Show Formulas mode. *)
   tilde <- ctrl_key_pressed "`" ;;
-  let ls25 := cond_apply tilde do_toggle_show_formulas ls24 in
+  let ls25 := cond_apply tilde do_toggle_show_formulas ls24o in
   (* Ctrl+= zoom in, Ctrl+- zoom out, Ctrl+0 reset. *)
   zin <- ctrl_key_pressed "=" ;;
   let ls26 := cond_apply zin do_zoom_in ls25 in
@@ -268,15 +281,13 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
   let ls27 := cond_apply zout do_zoom_out ls26 in
   zres <- ctrl_key_pressed "0" ;;
   let ls28 := cond_apply zres do_zoom_reset ls27 in
-  (* commit, then move selection one column right.
-     Wrapped as one pure step so cond_apply can hand the extracted
-     C++ a function pointer (loop_state has no default ctor, so a raw
-     [if .. then .. else ..] won't extract cleanly). *)
+  (* Tab on the grid selects the cell to the right; in a text field it
+     belongs to the field. *)
   tab <- key_pressed "Tab" ;;
-  let ls29 := cond_apply tab tab_commit_advance ls28 in
+  let ls29 := cond_apply (andb grid tab) advance_after_tab ls28 in
   (* Ctrl+Shift+I inserts a column, Ctrl+Shift+D deletes one. *)
   ins_col <- ctrl_shift_key_pressed "i" ;;
-  let ls30 := cond_apply ins_col do_insert_col ls29 in
+  let ls30 := cond_apply (andb grid ins_col) do_insert_col ls29 in
   del_col <- ctrl_shift_key_pressed "d" ;;
-  let ls31 := cond_apply del_col do_delete_col ls30 in
+  let ls31 := cond_apply (andb grid del_col) do_delete_col ls30 in
   Ret ls31.

@@ -67,9 +67,10 @@ Inductive imguiE : Type -> Type :=
      so the last three save snapshots survive a midpoint crash.
      Returns [true] on success. *)
   | EFileSaveAtomic   : PrimString.string -> PrimString.string -> imguiE bool
-  (* Acquire an advisory flock on [path].  Returns [true] when the
-     caller now holds the lock and is safe to write; [false] when
-     another process holds it. *)
+  (* Lock document [path] for this process through an advisory lock on
+     the side file [path].lock, so the document itself is never created
+     or renamed by locking.  Returns [true] when this process holds the
+     lock (already or now) and [false] when another process does. *)
   | EFileLock         : PrimString.string -> imguiE bool
   (* Maintain a per-user "Open Recent" file at
      ~/.config/rocqsheet/recent.  [ERecentRecord p] prepends [p],
@@ -117,10 +118,10 @@ Inductive imguiE : Type -> Type :=
   | ESameLine         : imguiE unit
   | EFbarRefLabel     : PrimString.string -> imguiE unit
   (* Renders a tab bar.  [names] supplies the per-tab labels; the tab
-     count is the list length.  Returns the active tab index (the one
-     whose body is currently displayed by ImGui).  [current] is supplied
-     for future programmatic switching but is not yet honoured by the
-     helper. *)
+     count is the list length.  Returns the selected tab index.  When
+     [current] differs from the index the helper returned the frame
+     before, the workbook switched sheets on its own (a load, say), and
+     the helper selects tab [current]. *)
   | ETabBarSelect     : PrimString.string -> list PrimString.string ->
                         int -> imguiE int
   (* Inline chart drawing.  [kind] is encoded as Z (0=line, 1=bar,
@@ -132,7 +133,20 @@ Inductive imguiE : Type -> Type :=
      never needs to know the spreadsheet's [Cell] layout.  Returns
      [true] on successful write. *)
   | EPdfEmit          : list (list (Z * Z * PrimString.string))
-                        -> PrimString.string -> imguiE bool.
+                        -> PrimString.string -> imguiE bool
+  (* Release this process's lock on document [path]. *)
+  | EFileUnlock       : PrimString.string -> imguiE unit
+  (* The status-bar text cached for revision [rev]: (true, text) when
+     the cache holds that revision, (false, "") otherwise. *)
+  | EStatusLookup     : Z -> imguiE (bool * PrimString.string)
+  | EStatusStore      : Z -> PrimString.string -> imguiE unit
+  (* True while a text field (the formula bar or a prompt) has the
+     keyboard, so key presses belong to it. *)
+  | EWantTextInput    : imguiE bool
+  (* The file an Open is waiting on while the unsaved-changes prompt
+     is up. *)
+  | EPendingOpenSet   : PrimString.string -> imguiE unit
+  | EPendingOpenGet   : imguiE PrimString.string.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -251,6 +265,17 @@ Definition imgui_chart_render (kind : Z) (values : list Z)
 Definition imgui_pdf_emit (pages : list (list (Z * Z * PrimString.string)))
                           (path : PrimString.string)
   : itree imguiE bool := trigger (EPdfEmit pages path).
+Definition file_unlock (path : PrimString.string) : itree imguiE unit :=
+  trigger (EFileUnlock path).
+Definition status_lookup (rev : Z)
+  : itree imguiE (bool * PrimString.string) := trigger (EStatusLookup rev).
+Definition status_store (rev : Z) (text : PrimString.string)
+  : itree imguiE unit := trigger (EStatusStore rev text).
+Definition want_text_input : itree imguiE bool := trigger EWantTextInput.
+Definition pending_open_set (path : PrimString.string) : itree imguiE unit :=
+  trigger (EPendingOpenSet path).
+Definition pending_open_get : itree imguiE PrimString.string :=
+  trigger EPendingOpenGet.
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -321,7 +346,13 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::fbar_ref_label(%a0)"
     "imgui_helpers::tab_bar_select(%a0, %a1, %a2)"
     "chart_helpers::chart_render(%a0, %a1, %a2)"
-    "pdf_helpers::emit_pdf(%a0, %a1)" ]
+    "pdf_helpers::emit_pdf(%a0, %a1)"
+    "imgui_helpers::file_unlock(%a0)"
+    "imgui_helpers::status_lookup(%a0)"
+    "imgui_helpers::status_store(%a0, %a1)"
+    "imgui_helpers::want_text_input()"
+    "modal_helpers::pending_open_set(%a0)"
+    "modal_helpers::pending_open_get()" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h".
 
@@ -444,3 +475,15 @@ Crane Extract Inlined Constant imgui_chart_render =>
   "chart_helpers::chart_render(%a0, %a1, %a2)" From "imgui_helpers.h".
 Crane Extract Inlined Constant imgui_pdf_emit =>
   "pdf_helpers::emit_pdf(%a0, %a1)" From "imgui_helpers.h".
+Crane Extract Inlined Constant file_unlock =>
+  "imgui_helpers::file_unlock(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant status_lookup =>
+  "imgui_helpers::status_lookup(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant status_store =>
+  "imgui_helpers::status_store(%a0, %a1)" From "imgui_helpers.h".
+Crane Extract Inlined Constant want_text_input =>
+  "imgui_helpers::want_text_input()" From "imgui_helpers.h".
+Crane Extract Inlined Constant pending_open_set =>
+  "modal_helpers::pending_open_set(%a0)" From "modal_helpers.h".
+Crane Extract Inlined Constant pending_open_get =>
+  "modal_helpers::pending_open_get()" From "modal_helpers.h".

@@ -8,7 +8,26 @@ Import Rocqsheet.
 
 Open Scope int63.
 
-(* True if expression [e] references cell [r] anywhere in its tree. *)
+(* [x] between [a] and [b], in either order. *)
+Definition between (x a b : int) : bool :=
+  orb (andb (PrimInt63.leb a x) (PrimInt63.leb x b))
+      (andb (PrimInt63.leb b x) (PrimInt63.leb x a)).
+
+(* [r] inside the rectangle with corners [tl] and [br]. *)
+Definition in_rect (r tl br : CellRef) : bool :=
+  andb (between (cell_col_of r) (cell_col_of tl) (cell_col_of br))
+       (between (cell_row_of r) (cell_row_of tl) (cell_row_of br)).
+
+(* The far corner of the summed rectangle of SUMIF / AVERAGEIF: the
+   criteria rectangle [tl:br] moved to start at [sumtl]. *)
+Definition sum_corner (tl br sumtl : CellRef) : CellRef :=
+  mkRef (PrimInt63.add (cell_col_of sumtl)
+                       (PrimInt63.sub (cell_col_of br) (cell_col_of tl)))
+        (PrimInt63.add (cell_row_of sumtl)
+                       (PrimInt63.sub (cell_row_of br) (cell_row_of tl))).
+
+(* True if expression [e] reads cell [r]: a reference to it, or a
+   rectangle containing it. *)
 Fixpoint expr_references (r : CellRef) (e : Expr) : bool :=
   match e with
   | EInt _ => false
@@ -26,24 +45,24 @@ Fixpoint expr_references (r : CellRef) (e : Expr) : bool :=
     orb (expr_references r a)
         (orb (expr_references r b) (expr_references r c))
   | ENot a | ELen a | EBNot a
-  | EUpper a | ELower a | ETrim a => expr_references r a
+  | EUpper a | ELower a | ETrim a
+  | EToInt a | EToFloat a | EToStr a | EToBool a | EToDate a =>
+    expr_references r a
   | EFind a b => orb (expr_references r a) (expr_references r b)
   | EReplaceS a b c d =>
     orb (orb (expr_references r a) (expr_references r b))
         (orb (expr_references r c) (expr_references r d))
-  | EMedian tl br | EModeV tl br =>
-    orb (cellref_eqb r tl) (cellref_eqb r br)
+  | EMedian tl br | EModeV tl br => in_rect r tl br
   | ERank x tl br | EPercentile x tl br | ENpvZ x tl br
   | EMatchV x tl br | EMatchA x tl br =>
-    orb (expr_references r x)
-        (orb (cellref_eqb r tl) (cellref_eqb r br))
+    orb (expr_references r x) (in_rect r tl br)
   | EVLookup x tl br i | EHLookup x tl br i
   | EVLookupA x tl br i | EHLookupA x tl br i =>
     orb (orb (expr_references r x) (expr_references r i))
-        (orb (cellref_eqb r tl) (cellref_eqb r br))
+        (in_rect r tl br)
   | EIndex tl br a b =>
     orb (orb (expr_references r a) (expr_references r b))
-        (orb (cellref_eqb r tl) (cellref_eqb r br))
+        (in_rect r tl br)
   | EWeekdayF a => expr_references r a
   | EEdateF a b | EEomonthF a b =>
     orb (expr_references r a) (expr_references r b)
@@ -54,14 +73,13 @@ Fixpoint expr_references (r : CellRef) (e : Expr) : bool :=
   | EMin tl br | EMax tl br
   | ECountN tl br | ECountA tl br
   | EVarSamp tl br | EVarPop tl br
-  | EStdevSamp tl br | EStdevPop tl br =>
-    orb (cellref_eqb r tl) (cellref_eqb r br)
-  | ECountIf tl br _ _ =>
-    orb (cellref_eqb r tl) (cellref_eqb r br)
+  | EStdevSamp tl br | EStdevPop tl br => in_rect r tl br
+  | ECountIf tl br _ _ => in_rect r tl br
   | ESumIf tl br _ _ sumtl | EAvgIf tl br _ _ sumtl =>
-    orb (cellref_eqb r tl)
-        (orb (cellref_eqb r br) (cellref_eqb r sumtl))
-  | EFloat _ | EStr _ | EBool _ => false
+    orb (in_rect r tl br) (in_rect r sumtl (sum_corner tl br sumtl))
+  | ERandK _ lo hi =>
+    orb (expr_references r lo) (expr_references r hi)
+  | EFloat _ | EStr _ | EBool _ | ETodayF | ENowF | ERand => false
   end.
 
 (* True if cell at [r'] in [s] is a formula that references [r]. *)
@@ -164,3 +182,21 @@ Theorem dependents_smoke :
   let s := set_cell new_sheet (mkRef 1 0) (CForm (ERef r)) in
   cell_references s r (mkRef 1 0) = true.
 Proof. reflexivity. Qed.
+
+(* A rectangle reads every cell inside it, not only its corners. *)
+Theorem range_interior_is_referenced :
+  expr_references (mkRef 0 4%uint63)
+    (ESum (mkRef 0 0) (mkRef 0 9%uint63)) = true.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem range_outside_is_not_referenced :
+  expr_references (mkRef 1%uint63 4%uint63)
+    (ESum (mkRef 0 0) (mkRef 0 9%uint63)) = false.
+Proof. vm_compute. reflexivity. Qed.
+
+(* SUMIF reads its summed rectangle as well as its criteria. *)
+Theorem sumif_sum_range_is_referenced :
+  expr_references (mkRef 3%uint63 2%uint63)
+    (ESumIf (mkRef 0 0) (mkRef 0 4%uint63) CmpGt 0%Z (mkRef 3%uint63 0))
+  = true.
+Proof. vm_compute. reflexivity. Qed.

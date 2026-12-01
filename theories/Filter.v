@@ -57,12 +57,16 @@ Proof.
   intros. unfold eval_with_filter. rewrite H. reflexivity.
 Qed.
 
-(* Hide does not change a cell's underlying eval; the suppression
-   lives entirely in the filter. *)
-Theorem hide_does_not_change_underlying_eval :
-  forall (fuel : nat) (hs : HiddenSet) (s : Sheet) (r r' : CellRef),
-    eval_cell fuel s r = eval_cell fuel s r.
-Proof. reflexivity. Qed.
+(* Hiding one cell leaves every other cell's filtered value alone. *)
+Theorem hide_other_cell_unchanged :
+  forall fuel hs s r r',
+    cellref_eqb r' r = false ->
+    eval_with_filter fuel (hide hs r) s r' = eval_with_filter fuel hs s r'.
+Proof.
+  intros fuel hs s r r' Hne. unfold eval_with_filter, hide.
+  destruct (is_hidden hs r); [reflexivity|].
+  simpl. rewrite Hne. reflexivity.
+Qed.
 
 (* Unhide reverses hide for a freshly-hidden cell. *)
 Theorem unhide_after_hide_smoke :

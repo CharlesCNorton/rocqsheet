@@ -1,15 +1,15 @@
 // Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License.
 //
-// Binary entry point: GLFW + ImGui setup and teardown around a
-// single call into the Rocq-extracted runtime.  Also exposes a
-// [--headless] mode with [--eval], [--print-csv], and [--exec]
-// query paths that bypass GLFW entirely so CI and integration tests
-// can run without a display server.
+// Binary entry point: GLFW + ImGui setup and teardown around the
+// Rocq-extracted per-frame procedure.  Also exposes a [--headless]
+// mode with [--eval], [--print-csv], and [--exec] query paths that
+// bypass GLFW entirely so CI and integration tests can run without a
+// display server.
 
 #include "rocqsheet.h"
 #include "imgui_helpers.h"
 #include "eval_iter.h"
-#include "do_op_helpers.h"
+#include "float_text_helpers.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -34,13 +34,13 @@ void glfw_error(int err, const char* desc) {
   std::fprintf(stderr, "GLFW %d: %s\n", err, desc);
 }
 
-bool file_exists(const char* path) {
+bool file_exists(const std::string& path) {
   struct stat st{};
-  return stat(path, &st) == 0;
+  return stat(path.c_str(), &st) == 0;
 }
 
 bool slurp_file(const std::string& path, std::string& out) {
-  std::ifstream f(path);
+  std::ifstream f(path, std::ios::binary);
   if (!f) return false;
   std::ostringstream ss;
   ss << f.rdbuf();
@@ -96,22 +96,6 @@ void write_window_geom(int w, int h, int x, int y) {
   f << w << "x" << h << "+" << x << "+" << y << '\n';
 }
 
-// Build the start-of-session loop_state.  Replaces the previous
-// `loop_state ls = initial_loop_state;` static-copy pattern so the
-// workbook can be re-seeded inside the same process (e.g. once the
-// app gains a "reset" command) without requiring a binary restart.
-loop_state make_starting_loop_state() {
-  return State::initial_loop_state;
-}
-
-// Apply a previously-saved file's contents on top of [ls] using the
-// extracted [apply_load_lines] parser.  Returns the rehydrated state.
-loop_state apply_save_blob(loop_state ls, const std::string& content) {
-  int64_t len = static_cast<int64_t>(content.size());
-  unsigned int fuel = static_cast<unsigned int>(len + 4);
-  return SaveLoad::apply_load_lines(std::move(ls), content, len, 0, fuel);
-}
-
 // Parse a spreadsheet-style cell reference like "A1", "B5", "AA10"
 // into a Rocqsheet::CellRef.  Returns false on syntactically invalid
 // input or on out-of-bounds row/col.
@@ -143,122 +127,105 @@ bool parse_cell_ref(const std::string& s, Rocqsheet::CellRef& out) {
   return true;
 }
 
-// Produce a CSV-quoted version of [s] per RFC 4180: wrap in double
-// quotes if the value contains a comma, double quote, or newline;
-// double up any embedded double quotes.
-std::string csv_quote(const std::string& s) {
-  bool needs_quote = false;
-  for (char c : s) {
-    if (c == ',' || c == '"' || c == '\n' || c == '\r') {
-      needs_quote = true;
-      break;
+bool in_list(const List<Rocqsheet::CellRef>& xs, const Rocqsheet::CellRef& r) {
+  using Cons = List<Rocqsheet::CellRef>::Cons;
+  const List<Rocqsheet::CellRef>* cur = &xs;
+  while (cur && std::holds_alternative<Cons>(cur->v())) {
+    const auto& cell = std::get<Cons>(cur->v());
+    if (cell.d_a0.ref_col == r.ref_col && cell.d_a0.ref_row == r.ref_row) {
+      return true;
     }
+    cur = cell.d_a1.get();
   }
-  if (!needs_quote) return s;
-  std::string out;
-  out.reserve(s.size() + 4);
-  out.push_back('"');
-  for (char c : s) {
-    if (c == '"') out.push_back('"');
-    out.push_back(c);
-  }
-  out.push_back('"');
-  return out;
+  return false;
 }
 
-// Produce the CSV cell text for the cell at [r] on [sheet]: literals
-// stringify directly; formulas evaluate via formula::eval_iter and
-// fall back to a parser-style "ERR" marker on failure; non-int cells
-// (floats, strings, booleans) stringify by their static representation
-// since eval_iter only carries integer results.
-std::string csv_cell(const Rocqsheet::Sheet& sheet,
-                     const Rocqsheet::CellRef& r) {
+// The CSV text of cell [r], as [Csv.csv_value] gives it.  A formula in
+// the iterative evaluator's fragment is evaluated there, which follows
+// reference chains too deep for the extracted recursion; any other
+// cell goes through the extracted [csv_value].
+std::string csv_cell(const Rocqsheet::Sheet& sheet, const Rocqsheet::CellRef& r) {
   Rocqsheet::Cell c = Rocqsheet::get_cell(sheet, r);
-  if (std::holds_alternative<Rocqsheet::Cell::CEmpty>(c.v())) return "";
-  if (std::holds_alternative<Rocqsheet::Cell::CLit>(c.v())) {
-    return std::to_string(std::get<Rocqsheet::Cell::CLit>(c.v()).d_a0);
+  if (std::holds_alternative<Rocqsheet::Cell::CForm>(c.v())) {
+    formula::IterResult v = formula::eval_iter_ext(sheet, r);
+    if (v.kind == formula::IterResult::Kind::Int) return std::to_string(v.value);
+    if (v.kind == formula::IterResult::Kind::Err) return "#ERR";
   }
-  if (std::holds_alternative<Rocqsheet::Cell::CDate>(c.v())) {
-    return Rocqsheet::date_to_string(
-        std::get<Rocqsheet::Cell::CDate>(c.v()).d_a0);
-  }
-  if (std::holds_alternative<Rocqsheet::Cell::CFloat>(c.v())) {
-    return std::to_string(std::get<Rocqsheet::Cell::CFloat>(c.v()).d_a0);
-  }
-  if (std::holds_alternative<Rocqsheet::Cell::CStr>(c.v())) {
-    return csv_quote(std::get<Rocqsheet::Cell::CStr>(c.v()).d_a0);
-  }
-  if (std::holds_alternative<Rocqsheet::Cell::CBool>(c.v())) {
-    return std::get<Rocqsheet::Cell::CBool>(c.v()).d_a0 ? "TRUE" : "FALSE";
-  }
-  // CForm: evaluate via the iterative evaluator.
-  auto v = formula::eval_iter(sheet, r);
-  if (v.has_value()) return std::to_string(*v);
-  return "#ERR";
+  return Csv::csv_value(sheet, r);
 }
 
-// Headless --print-csv: walk the active sheet up to the last row that
-// contains any data and emit RFC 4180 rows on stdout.
+// Headless --print-csv: [Csv.to_csv] of the active sheet on stdout,
+// the used rectangle quoted as RFC 4180 asks.
 void print_csv(const loop_state& ls) {
-  // Find the last non-empty row so we don't emit 200 trailing blank
-  // rows on a sparsely-populated sheet.
-  int64_t last_row = -1;
-  for (int64_t r = 0; r < Rocqsheet::NUM_ROWS; ++r) {
-    for (int64_t c = 0; c < Rocqsheet::NUM_COLS; ++c) {
-      Rocqsheet::Cell cell =
-          Rocqsheet::get_cell(ls.ls_sheet, Rocqsheet::CellRef{c, r});
-      if (!std::holds_alternative<Rocqsheet::Cell::CEmpty>(cell.v())) {
-        last_row = r;
-        break;
-      }
-    }
-  }
-  // Find the last non-empty column similarly.
-  int64_t last_col = -1;
-  for (int64_t c = 0; c < Rocqsheet::NUM_COLS; ++c) {
-    for (int64_t r = 0; r <= last_row; ++r) {
-      Rocqsheet::Cell cell =
-          Rocqsheet::get_cell(ls.ls_sheet, Rocqsheet::CellRef{c, r});
-      if (!std::holds_alternative<Rocqsheet::Cell::CEmpty>(cell.v())) {
-        if (c > last_col) last_col = c;
-        break;
-      }
-    }
-  }
-  for (int64_t r = 0; r <= last_row; ++r) {
+  auto extent = Csv::used_extent(ls.ls_sheet);
+  const int64_t rows = extent.first;
+  const int64_t cols = extent.second;
+  for (int64_t r = 0; r < rows; ++r) {
     std::string line;
-    for (int64_t c = 0; c <= last_col; ++c) {
+    for (int64_t c = 0; c < cols; ++c) {
       if (c > 0) line.push_back(',');
-      line += csv_cell(ls.ls_sheet, Rocqsheet::CellRef{c, r});
+      line += Csv::csv_quote(csv_cell(ls.ls_sheet, Rocqsheet::CellRef{c, r}));
     }
     std::cout << line << '\n';
   }
 }
 
-int run_headless(const std::string& load_path,
-                 const std::string& eval_ref,
-                 bool print_csv_flag,
+// --eval: the value of one cell.  Exit 0 with the value, #ERR or
+// #FUEL; exit 5 with #PARSE when the cell holds input that did not
+// commit.
+int eval_one(const loop_state& ls, const Rocqsheet::CellRef& r) {
+  if (in_list(ls.ls_parse_errs, r)) {
+    std::cout << "#PARSE\n";
+    return 5;
+  }
+  formula::IterResult v = formula::eval_iter_ext(ls.ls_sheet, r);
+  if (v.kind == formula::IterResult::Kind::Int) {
+    std::cout << v.value << '\n';
+    return 0;
+  }
+  if (v.kind == formula::IterResult::Kind::Err) {
+    std::cout << "#ERR\n";
+    return 0;
+  }
+  auto res = Rocqsheet::eval_cell(Rocqsheet::DEFAULT_FUEL, ls.ls_sheet, r);
+  const auto& rv = res.v();
+  if (std::holds_alternative<Rocqsheet::EvalResult::EVal>(rv)) {
+    std::cout << std::get<Rocqsheet::EvalResult::EVal>(rv).d_a0 << '\n';
+  } else if (std::holds_alternative<Rocqsheet::EvalResult::EFVal>(rv)) {
+    std::cout << float_text_helpers::to_literal(
+                     std::get<Rocqsheet::EvalResult::EFVal>(rv).d_a0)
+              << '\n';
+  } else if (std::holds_alternative<Rocqsheet::EvalResult::EValS>(rv)) {
+    std::cout << std::get<Rocqsheet::EvalResult::EValS>(rv).d_a0 << '\n';
+  } else if (std::holds_alternative<Rocqsheet::EvalResult::EValB>(rv)) {
+    std::cout << (std::get<Rocqsheet::EvalResult::EValB>(rv).d_a0
+                      ? "TRUE" : "FALSE")
+              << '\n';
+  } else if (std::holds_alternative<Rocqsheet::EvalResult::EFuel>(rv)) {
+    std::cout << "#FUEL\n";
+  } else {
+    std::cout << "#ERR\n";
+  }
+  return 0;
+}
+
+int run_headless(const std::string& load_path, bool load_explicit,
+                 const std::string& eval_ref, bool print_csv_flag,
                  const std::string& exec_macro) {
-  // Start from a fully clean active sheet so headless query results
-  // are not contaminated by the GUI's demo content.  do_clear wipes
-  // ls_sheet, the formula bar, and the parse-error / edit-buf state
-  // but preserves ls_formats / ls_other_sheets / ls_charts (which
-  // headless --eval and --print-csv don't read from anyway).
-  loop_state ls = ::do_op_helpers::do_clear<
-      loop_state, Rocqsheet::Sheet,
-      List<std::pair<Rocqsheet::Sheet, std::string>>,
-      List<std::pair<Rocqsheet::CellRef, std::string>>,
-      List<Rocqsheet::CellRef>>(
-        make_starting_loop_state(), Rocqsheet::new_sheet);
-  if (!load_path.empty()) {
-    std::string content;
+  // Headless queries read the file alone: with no file the workbook is
+  // empty, not the GUI's demo.
+  std::string content;
+  if (file_exists(load_path)) {
     if (!slurp_file(load_path, content)) {
-      std::fprintf(stderr, "headless: could not read %s\n",
-                   load_path.c_str());
+      std::fprintf(stderr, "headless: could not read %s\n", load_path.c_str());
       return 1;
     }
-    ls = apply_save_blob(std::move(ls), content);
+  } else if (load_explicit) {
+    std::fprintf(stderr, "headless: could not read %s\n", load_path.c_str());
+    return 1;
   }
+  loop_state ls =
+      SaveLoad::load_text(State::initial_loop_state, content, load_path);
   if (!eval_ref.empty()) {
     Rocqsheet::CellRef r;
     if (!parse_cell_ref(eval_ref, r)) {
@@ -266,55 +233,7 @@ int run_headless(const std::string& load_path,
                    eval_ref.c_str());
       return 2;
     }
-    // If the cell was committed with a malformed formula it lives in
-    // ls.ls_parse_errs.  Surface that as #PARSE (matching cell_display
-    // in the GUI) so CI can distinguish "evaluated to 0" from "didn't
-    // compile".  Exit code 5 reports parse-fail.
-    {
-      auto cur = &ls.ls_parse_errs;
-      using ListCons = decltype(ls.ls_parse_errs)::Cons;
-      while (cur && std::holds_alternative<ListCons>(cur->v())) {
-        const auto& cell = std::get<ListCons>(cur->v());
-        if (cell.d_a0.ref_col == r.ref_col &&
-            cell.d_a0.ref_row == r.ref_row) {
-          std::cout << "#PARSE\n";
-          return 5;
-        }
-        cur = cell.d_a1.get();
-      }
-    }
-    // Integer fast path: the iterative evaluator survives reference
-    // chains that would blow the recursive extracted eval_cell's
-    // stack (see kernel_test's 9000-deep chain).
-    if (auto v = formula::eval_iter(ls.ls_sheet, r)) {
-      std::cout << *v << '\n';
-      return 0;
-    }
-    // nullopt covers typed results as well as errors, so
-    // fall through to the extracted [eval_cell] where float / string
-    // / bool results surface with their values instead of degrading
-    // to #ERR through the integer-only [formula::eval_iter] contract.
-    auto res = Rocqsheet::eval_cell(Rocqsheet::DEFAULT_FUEL, ls.ls_sheet, r);
-    const auto& rv = res.v();
-    if (std::holds_alternative<Rocqsheet::EvalResult::EVal>(rv)) {
-      std::cout << std::get<Rocqsheet::EvalResult::EVal>(rv).d_a0 << '\n';
-    } else if (std::holds_alternative<Rocqsheet::EvalResult::EFVal>(rv)) {
-      char buf[64];
-      std::snprintf(buf, sizeof buf, "%g",
-                    std::get<Rocqsheet::EvalResult::EFVal>(rv).d_a0);
-      std::cout << buf << '\n';
-    } else if (std::holds_alternative<Rocqsheet::EvalResult::EValS>(rv)) {
-      std::cout << std::get<Rocqsheet::EvalResult::EValS>(rv).d_a0 << '\n';
-    } else if (std::holds_alternative<Rocqsheet::EvalResult::EValB>(rv)) {
-      std::cout << (std::get<Rocqsheet::EvalResult::EValB>(rv).d_a0
-                        ? "TRUE" : "FALSE")
-                << '\n';
-    } else if (std::holds_alternative<Rocqsheet::EvalResult::EFuel>(rv)) {
-      std::cout << "#FUEL\n";
-    } else {
-      std::cout << "#ERR\n";
-    }
-    return 0;
+    return eval_one(ls, r);
   }
   if (print_csv_flag) {
     print_csv(ls);
@@ -326,7 +245,7 @@ int run_headless(const std::string& load_path,
                  "which is not built yet\n");
     return 3;
   }
-  // Plain --headless --load <path>: just verify the load round-trips.
+  // Plain --headless --load <path>: just verify the load.
   std::cout << "loaded ok\n";
   return 0;
 }
@@ -337,11 +256,10 @@ int main(int argc, char** argv) {
   // --- CLI flags ------------------------------------------------------
   // --headless         : skip GLFW/OpenGL bring-up and run a query path
   //                      instead of the GUI loop.
-  // --load <path>      : pre-load the named save file before the GUI
-  //                      starts (or, in --headless mode, before the
-  //                      query runs).
+  // --load <path>      : the document to open (default rocqsheet.txt in
+  //                      the working directory, when it exists).
   // --eval <CellRef>   : (headless) evaluate the named cell and print
-  //                      its integer result, "#ERR" on failure.
+  //                      its value, "#ERR" on an error.
   // --print-csv        : (headless) emit the active sheet as RFC 4180
   //                      CSV on stdout.
   // --exec <macro>     : (headless) execute a workbook macro by name;
@@ -369,27 +287,38 @@ int main(int argc, char** argv) {
       headless = true;  // --exec implies headless
     }
   }
-  // Auto-load: if --load was not given but a [rocqsheet.txt] file
-  // sits in the cwd, slurp it so saved sessions survive a restart
-  // without needing Ctrl+O.
-  if (!load_explicit && file_exists("rocqsheet.txt")) {
-    load_path = "rocqsheet.txt";
-  }
+  if (!load_explicit) load_path = "rocqsheet.txt";
 
   if (headless) {
-    return run_headless(load_path, eval_ref, print_csv_flag, exec_macro);
+    return run_headless(load_path, load_explicit, eval_ref, print_csv_flag,
+                        exec_macro);
   }
 
-  // Refuse to start two GUI instances against the same save file:
-  // the second process bails out with a clear message instead of
-  // racing on save and corrupting the data.  Headless mode skips
-  // this so CI runs can read fixtures concurrently.
-  const char* lock_path = load_path.empty() ? "rocqsheet.txt" : load_path.c_str();
-  if (!imgui_helpers::file_lock(lock_path)) {
+  // Refuse to start a second GUI on the same document: the second
+  // process exits with a message instead of racing the first on save.
+  // Headless mode only reads, so CI runs can share fixtures.
+  if (!imgui_helpers::file_lock(load_path)) {
     std::fprintf(stderr,
         "rocqsheet: another instance is editing %s.  "
-        "Close it before launching a new GUI.\n", lock_path);
+        "Close it before launching a new GUI.\n", load_path.c_str());
     return 4;
+  }
+
+  // The document replaces the demo workbook entirely; a document that
+  // does not exist yet starts from the demo and is created by the
+  // first save.
+  loop_state ls = State::initial_loop_state;
+  if (file_exists(load_path)) {
+    std::string content;
+    if (!slurp_file(load_path, content)) {
+      std::fprintf(stderr, "rocqsheet: could not read %s\n", load_path.c_str());
+      return 1;
+    }
+    ls = SaveLoad::load_text(std::move(ls), content, load_path);
+    std::fprintf(stderr, "Loaded %s (%zu bytes)\n",
+                 load_path.c_str(), content.size());
+  } else {
+    ls.ls_path = load_path;
   }
 
   glfwSetErrorCallback(glfw_error);
@@ -416,28 +345,14 @@ int main(int argc, char** argv) {
 
   imgui_helpers::g_window = win;
 
-  // The Coq-side [run_app] is a [cofix] guarded by [Tau]; Crane
-  // extracts it as a tail-recursive C++ function but the recursion
-  // borrows into [res.second] across the call site, blocking the
-  // compiler's TCO and overflowing the stack after a few thousand
-  // frames.  Drive [process_frame] directly from a loop here.
-  loop_state ls = make_starting_loop_state();
-  if (!load_path.empty()) {
-    std::string content;
-    if (slurp_file(load_path, content)) {
-      ls = apply_save_blob(std::move(ls), content);
-      std::fprintf(stderr, "Loaded %s (%zu bytes)\n",
-                   load_path.c_str(), content.size());
-    } else {
-      std::fprintf(stderr, "Could not read %s; starting empty\n",
-                   load_path.c_str());
-    }
-  }
+  // An autosave newer than the document arms the recovery prompt.
+  ls = SaveLoad::startup_check(std::move(ls));
 
-  // drag-and-drop file open.  GLFW's drop callback fires
-  // outside our frame loop; capture the path in a static, then
-  // [apply_save_blob] at the top of the next frame.  Empty paths
-  // are ignored.  Only the first file of a multi-file drop is used.
+  // Drag-and-drop opens the dropped file the way File > Open Recent
+  // does, asking first when there are unsaved changes.  GLFW's drop
+  // callback fires outside the frame loop, so the path waits in a
+  // static until the top of the next frame.  Only the first file of a
+  // multi-file drop is used.
   static std::string g_pending_drop;
   glfwSetDropCallback(win, [](GLFWwindow*, int count, const char** paths) {
     if (count >= 1 && paths && paths[0]) {
@@ -445,18 +360,14 @@ int main(int argc, char** argv) {
     }
   });
 
+  // The Coq-side [run_app] is a [cofix] guarded by [Tau]; Crane
+  // extracts it as a recursive C++ function that grows the stack every
+  // frame, so the loop over [process_frame] runs here.
   while (true) {
     if (!g_pending_drop.empty()) {
-      std::string content;
-      if (slurp_file(g_pending_drop, content)) {
-        ls = apply_save_blob(std::move(ls), content);
-        std::fprintf(stderr, "Loaded dropped %s (%zu bytes)\n",
-                     g_pending_drop.c_str(), content.size());
-      } else {
-        std::fprintf(stderr, "Could not read dropped %s\n",
-                     g_pending_drop.c_str());
-      }
+      std::string path = std::move(g_pending_drop);
       g_pending_drop.clear();
+      ls = SaveLoad::request_open(std::move(ls), path);
     }
     auto step = process_frame(std::move(ls));
     if (step.first) break;

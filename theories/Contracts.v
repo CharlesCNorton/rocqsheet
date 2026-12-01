@@ -2,9 +2,10 @@
 (* Per-cell contracts: each cell ref carries an optional decidable
    predicate over [Z] values.  A guarded commit step refuses writes
    that violate the predicate and leaves the sheet unchanged.  The
-   pattern integrates with [RocqsheetMain.commit_to] by wrapping
-   integer-literal commits; non-integer cell types fall through to
-   the unguarded path. *)
+   app's own commit guard is the validation rule that [Edit.commit_to]
+   checks; this module states the same pattern over integer-literal
+   commits, with non-integer cell types falling through to the
+   unguarded path. *)
 
 From Stdlib Require Import List Bool BinInt Lia.
 From Corelib Require Import PrimInt63.

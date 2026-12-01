@@ -108,13 +108,6 @@ Proof.
   intros e s. exists (eval_pure e s). reflexivity.
 Qed.
 
-(* Strengthened: pure expressions agree under any effect-handler
-   semantics, since their evaluation does not depend on the handler. *)
-Theorem pure_eval_independent :
-  forall e s, is_pure s = true ->
-    eval_pure e s = eval_pure e s.
-Proof. reflexivity. Qed.
-
 (* Smoke: a let-bound pure expression evaluates to the bound value. *)
 Theorem let_smoke :
   eval_pure [] (SLet (SLit 7) (SAdd (SVar 0) (SLit 3))) = 10.

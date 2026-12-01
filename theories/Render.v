@@ -1,6 +1,6 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
 (* Per-frame render functions: cell grid, formula bar, tab bar,
-   inline charts, and the PDF emission helper. *)
+   inline charts, status bar, and the PDF export. *)
 
 From Corelib Require Import PrimString PrimInt63.
 From Stdlib Require Import List BinInt.
@@ -13,9 +13,9 @@ From Rocqsheet Require Import ImGuiE.
 From Rocqsheet Require Import Formatting.
 From Rocqsheet Require Import Merges.
 From Rocqsheet Require Import Charts.
-From Rocqsheet Require Import Pdf.
 From Rocqsheet Require Import State.
 From Rocqsheet Require Import Edit.
+From Rocqsheet Require Import Csv.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -96,26 +96,35 @@ Fixpoint clipper_loop
       Ret ls
   end.
 
-(* Scale column widths by ls_zoom%.  Base width 80 at 100%
-   zoom; clamped at runtime to [40, 240] so the grid stays usable
-   even at extreme zoom levels. *)
-Definition zoomed_col_width (zoom_pct : Z) : Z :=
-  let raw := Z.div (Z.mul 80%Z zoom_pct) 100%Z in
-  if Z.ltb raw 40%Z then 40%Z
-  else if Z.ltb 240%Z raw then 240%Z
+(* Scale a column's base width by ls_zoom%, clamped so the grid
+   stays usable even at extreme zoom levels and width overrides. *)
+Definition zoomed_col_width_of (base zoom_pct : Z) : Z :=
+  let raw := Z.div (Z.mul base zoom_pct) 100%Z in
+  if Z.ltb raw 20%Z then 20%Z
+  else if Z.ltb 600%Z raw then 600%Z
   else raw.
 
-Fixpoint setup_columns_z
-    (c : nat) (count : nat) (w : int) : itree imguiE unit :=
+(* Columns without an ls_col_widths override use 80px at 100%. *)
+Definition default_col_width : Z := 80%Z.
+
+Fixpoint setup_columns_w
+    (ws : list (int * Z)) (zoom : Z) (c : nat) (count : nat)
+  : itree imguiE unit :=
   match count with
   | O => Ret tt
   | S count' =>
-    imgui_table_setup_column (col_label_nat c) w ;;
-    setup_columns_z (S c) count' w
+    let base :=
+      match lookup_col_width ws (int_of_nat c) with
+      | Some w => w
+      | None => default_col_width
+      end in
+    imgui_table_setup_column (col_label_nat c)
+      (Uint63.of_Z (zoomed_col_width_of base zoom)) ;;
+    setup_columns_w ws zoom (S c) count'
   end.
 
 Definition setup_columns (ls : loop_state) (count : nat) : itree imguiE unit :=
-  setup_columns_z 0 count (Uint63.of_Z (zoomed_col_width (ls_zoom ls))).
+  setup_columns_w (ls_col_widths ls) (ls_zoom ls) 0 count.
 
 Definition num_cols_nat : nat := 260.
 Definition num_rows_nat : nat := 200.
@@ -202,7 +211,11 @@ Definition render_charts (ls : loop_state) : itree imguiE unit :=
 Definition render_grid (ls : loop_state) : itree imguiE loop_state :=
   ok <- imgui_begin_table "grid" (int_of_nat (S num_cols_nat)) ;;
   if ok then
-    imgui_table_setup_freeze 1 1 ;;
+    (* The built-in row-number column and header row are always
+       frozen; user freeze panes pin that many more on top. *)
+    imgui_table_setup_freeze
+      (PrimInt63.add 1 (fst (ls_freeze ls)))
+      (PrimInt63.add 1 (snd (ls_freeze ls))) ;;
     imgui_table_setup_column "" 32 ;;
     setup_columns ls num_cols_nat ;;
     imgui_table_headers_row ;;
@@ -216,9 +229,7 @@ Definition render_grid (ls : loop_state) : itree imguiE loop_state :=
 
 (* After Enter commits, advance the selection one row down so the
    user can stream a column of values without reaching for the
-   arrow keys.  Clamped at the last row.
-   Tab-advances are deferred until ImGui's Tab handler is wired to
-   bypass focus cycling. *)
+   arrow keys.  Clamped at the last row. *)
 Definition advance_after_enter (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
@@ -231,11 +242,8 @@ Definition advance_after_enter (ls : loop_state) : loop_state :=
     select_cell ls (mkRef (cell_col_of r) new_r)
   end.
 
-(* Advance selection one column right, clamped at
-   the last column.  Invoked from [handle_shortcuts] when the user
-   presses Tab — we read the key before ImGui's focus-cycling handler
-   acts on it, so the formula-bar text is committed and the selection
-   walks across the row. *)
+(* Advance the selection one column right, clamped at the last column;
+   Tab on the grid. *)
 Definition advance_after_tab (ls : loop_state) : loop_state :=
   match ls_selected ls with
   | None => ls
@@ -299,13 +307,11 @@ Definition render_formula_bar (ls : loop_state) : itree imguiE loop_state :=
   Ret (if enter then advance_after_enter (do_commit ls1) else ls1).
 
 (* ----- Status bar ------------------------------------------ *)
-(* Per-frame aggregate over the active sheet: sum, count, avg, min,
-   max, non-empty count.  Surfaced at the bottom of the main window
-   so the user does not have to type a [SUM(...)] formula into a
-   scratch cell to see the total.  When [ls_selected] resolves to a
-   numeric cell, that cell's value and label are appended.  Once the
-   selection model is widened to a range, this driver
-   becomes the range-aggregate path. *)
+(* An aggregate over the active sheet: sum, count, avg, min, max and
+   non-empty count, shown at the bottom of the main window after the
+   selected cell's label and value.  The aggregate evaluates every
+   formula of the sheet, so it is computed once per revision of the
+   sheet ([ls_rev]) and cached. *)
 
 Record sheet_agg : Type := mkAgg {
   ag_count    : nat;
@@ -345,7 +351,8 @@ Definition agg_cell_step (s : Sheet) (acc : sheet_agg) (idx : int)
   | CStr _   => merge_nonempty acc
   | CBool _  => merge_nonempty acc
   | CForm e =>
-    match eval_expr DEFAULT_FUEL empty_visited s e with
+    let r := mkRef (PrimInt63.mod idx NUM_COLS) (PrimInt63.div idx NUM_COLS) in
+    match eval_expr DEFAULT_FUEL (mark_visited empty_visited r) s e with
     | EVal v => merge_z acc v
     | EFVal _ | EValS _ | EValB _ => merge_nonempty acc
     | _ => acc
@@ -379,26 +386,28 @@ Definition agg_avg (a : sheet_agg) : Z :=
   if Nat.eqb (ag_count a) 0 then 0%Z
   else Z.div (ag_sum a) (Z.of_nat (ag_count a)).
 
-Definition status_bar_text (ls : loop_state) : PrimString.string :=
-  let a := sheet_aggregate (ls_sheet ls) in
-  let agg :=
-    if ag_has_any a then
-      PrimString.cat "Sum: "%pstring (
-      PrimString.cat (string_of_z (ag_sum a)) (
-      PrimString.cat " | Avg: "%pstring (
-      PrimString.cat (string_of_z (agg_avg a)) (
-      PrimString.cat " | Count: "%pstring (
-      PrimString.cat (string_of_z (Z.of_nat (ag_count a))) (
-      PrimString.cat " | Non-empty: "%pstring (
-      PrimString.cat (string_of_z (Z.of_nat (ag_nonempty a))) (
-      PrimString.cat " | Min: "%pstring (
-      PrimString.cat (string_of_z (ag_min a)) (
-      PrimString.cat " | Max: "%pstring (
-      string_of_z (ag_max a))))))))))))
-    else
-      "Sheet is empty"%pstring in
+Definition aggregate_text (s : Sheet) : PrimString.string :=
+  let a := sheet_aggregate s in
+  if ag_has_any a then
+    PrimString.cat "Sum: "%pstring (
+    PrimString.cat (string_of_z (ag_sum a)) (
+    PrimString.cat " | Avg: "%pstring (
+    PrimString.cat (string_of_z (agg_avg a)) (
+    PrimString.cat " | Count: "%pstring (
+    PrimString.cat (string_of_z (Z.of_nat (ag_count a))) (
+    PrimString.cat " | Non-empty: "%pstring (
+    PrimString.cat (string_of_z (Z.of_nat (ag_nonempty a))) (
+    PrimString.cat " | Min: "%pstring (
+    PrimString.cat (string_of_z (ag_min a)) (
+    PrimString.cat " | Max: "%pstring (
+    string_of_z (ag_max a))))))))))))
+  else
+    "Sheet is empty"%pstring.
+
+(* The selected cell's label and display text, before the aggregate. *)
+Definition selection_text (ls : loop_state) : PrimString.string :=
   match ls_selected ls with
-  | None => agg
+  | None => ""
   | Some r =>
     let '(disp, _) :=
       cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
@@ -406,78 +415,109 @@ Definition status_bar_text (ls : loop_state) : PrimString.string :=
     PrimString.cat "Sel: "%pstring (
     PrimString.cat (cell_label r) (
     PrimString.cat " = "%pstring (
-    PrimString.cat disp (
-    PrimString.cat "    "%pstring agg))))
+    PrimString.cat disp "    "%pstring)))
   end.
 
-Definition render_status_bar (ls : loop_state) : itree imguiE unit :=
-  imgui_text (status_bar_text ls).
+Definition status_bar_text (ls : loop_state) : PrimString.string :=
+  PrimString.cat (selection_text ls) (aggregate_text (ls_sheet ls)).
 
-(* ----- PDF emission ---------------------------------------- *)
+(* [status_bar_text], with the aggregate taken from the cache when it
+   holds the current revision.  Each branch draws the text itself: the
+   extraction drops the value of a bound [if] whose branches end in
+   [Ret]. *)
+Definition render_status_bar (ls : loop_state) : itree imguiE unit :=
+  hit <- status_lookup (ls_rev ls) ;;
+  let '(found, cached) := hit in
+  if found then imgui_text (PrimString.cat (selection_text ls) cached)
+  else
+    let t := aggregate_text (ls_sheet ls) in
+    status_store (ls_rev ls) t ;;
+    imgui_text (PrimString.cat (selection_text ls) t).
+
+(* ----- PDF export ------------------------------------------ *)
+(* The used rectangle of the active sheet on US Letter pages, eight
+   columns by 45 rows to a page; the pages run down each band of eight
+   columns and then on to the next band.  Each cell shows the text the
+   grid shows. *)
 
 Definition pdf_page_h : Z := 792%Z.
 Definition pdf_margin : Z := 36%Z.
 Definition pdf_cell_w : Z := 64%Z.
 Definition pdf_cell_h : Z := 16%Z.
+Definition pdf_cols_per_page : nat := 8.
+Definition pdf_rows_per_page : nat := 45.
 
-Definition pdf_text_of_cell (s : Sheet) (r : CellRef) : PrimString.string :=
-  match get_cell s r with
-  | CEmpty   => ""
-  | CLit n   => string_of_z n
-  | CFloat f => string_of_float f
-  | CStr str => str
-  | CBool b  => if b then "TRUE" else "FALSE"
-  | CDate d  => date_to_string d
-  | CForm e =>
-    match eval_expr DEFAULT_FUEL (mark_visited empty_visited r) s e with
-    | EVal v   => string_of_z v
-    | EFVal f  => string_of_float f
-    | EValS sv => sv
-    | EValB b  => if b then "TRUE" else "FALSE"
-    | _        => ""
-    end
-  end.
+Definition pdf_text_of_cell (ls : loop_state) (r : CellRef) : PrimString.string :=
+  fst (cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
+                    (ls_formats ls) r).
 
-Fixpoint pdf_row_entries
-    (s : Sheet) (tl_col tl_row : nat) (col : nat) (cols : nat) (row : nat)
+(* Row [r] of the page whose top-left cell is (c0, r0): [count] cells
+   from column [c]. *)
+Fixpoint pdf_page_row (ls : loop_state) (c0 r0 c count r : nat)
     (acc : list (Z * Z * PrimString.string))
   : list (Z * Z * PrimString.string) :=
-  match cols with
+  match count with
   | O => acc
-  | S cols' =>
-    let r := ref_at col row in
-    let txt := pdf_text_of_cell s r in
+  | S count' =>
+    let txt := pdf_text_of_cell ls (cref c r) in
     let acc' :=
       if PrimInt63.eqb (PrimString.length txt) 0 then acc
       else
-        let x := Z.add pdf_margin
-                       (Z.mul (Z.of_nat (col - tl_col)) pdf_cell_w) in
-        let y := Z.sub
-                   (Z.sub pdf_page_h pdf_margin)
-                   (Z.mul (Z.add (Z.of_nat (row - tl_row)) 1)
-                          pdf_cell_h) in
-        acc ++ [(x, y, txt)] in
-    pdf_row_entries s tl_col tl_row (S col) cols' row acc'
+        let x := Z.add pdf_margin (Z.mul (Z.of_nat (c - c0)) pdf_cell_w) in
+        let y := Z.sub (Z.sub pdf_page_h pdf_margin)
+                       (Z.mul (Z.add (Z.of_nat (r - r0)) 1) pdf_cell_h) in
+        (x, y, txt) :: acc in
+    pdf_page_row ls c0 r0 (S c) count' r acc'
   end.
 
-Fixpoint pdf_range_entries
-    (s : Sheet) (tl_col tl_row : nat) (col_start cols : nat) (row : nat)
-    (rows : nat) (acc : list (Z * Z * PrimString.string))
+Fixpoint pdf_page_rows (ls : loop_state) (c0 r0 cols r count : nat)
+    (acc : list (Z * Z * PrimString.string))
   : list (Z * Z * PrimString.string) :=
-  match rows with
+  match count with
   | O => acc
-  | S rows' =>
-    let acc' := pdf_row_entries s tl_col tl_row col_start cols row acc in
-    pdf_range_entries s tl_col tl_row col_start cols (S row) rows' acc'
+  | S count' =>
+    pdf_page_rows ls c0 r0 cols (S r) count'
+      (pdf_page_row ls c0 r0 c0 cols r acc)
   end.
 
-Definition default_pdf_pages
-    (s : Sheet) : list (list (Z * Z * PrimString.string)) :=
-  let entries := pdf_range_entries s 0 0 0 10 0 30 [] in
-  [entries].
+(* The pages of the band of [cols] columns from column [c0], starting
+   at row [r0] with [rows_left] rows to go. *)
+Fixpoint pdf_band (ls : loop_state) (c0 cols r0 rows_left fuel : nat)
+  : list (list (Z * Z * PrimString.string)) :=
+  match fuel with
+  | O => []
+  | S fuel' =>
+    if Nat.eqb rows_left 0 then []
+    else
+      let n := Nat.min pdf_rows_per_page rows_left in
+      pdf_page_rows ls c0 r0 cols r0 n []
+        :: pdf_band ls c0 cols (r0 + n) (rows_left - n) fuel'
+  end.
+
+Fixpoint pdf_bands (ls : loop_state) (c0 cols_left rows fuel : nat)
+  : list (list (Z * Z * PrimString.string)) :=
+  match fuel with
+  | O => []
+  | S fuel' =>
+    if Nat.eqb cols_left 0 then []
+    else
+      let n := Nat.min pdf_cols_per_page cols_left in
+      pdf_band ls c0 n 0 rows 200
+        ++ pdf_bands ls (c0 + n) (cols_left - n) rows fuel'
+  end.
+
+(* The pages of the used rectangle; an empty sheet prints one blank
+   page. *)
+Definition pdf_pages (ls : loop_state) : list (list (Z * Z * PrimString.string)) :=
+  let '(rows, cols) := used_extent (ls_sheet ls) in
+  match pdf_bands ls 0 (nat_of_int cols) (nat_of_int rows) 260 with
+  | [] => [[]]
+  | ps => ps
+  end.
 
 Definition pdf_path : PrimString.string := "rocqsheet.pdf".
 
 Definition do_pdf_export (ls : loop_state) : itree imguiE loop_state :=
-  _ <- imgui_pdf_emit (default_pdf_pages (ls_sheet ls)) pdf_path ;;
+  ok <- imgui_pdf_emit (pdf_pages ls) pdf_path ;;
+  (if ok then Ret tt else modal_open "Save failed") ;;
   Ret ls.

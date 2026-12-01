@@ -201,6 +201,27 @@ int main() {
   want_fail("count-bare", "COUNT");
   want_fail("counta-noargs", "COUNTA()");
 
+  // wall clock and randomness.
+  want_ok("today",        "TODAY()");
+  want_ok("now",          "NOW()");
+  want_ok("rand",         "RAND()");
+  want_ok("randbetween",  "RANDBETWEEN(1,6)");
+  want_ok("randb-expr",   "RANDBETWEEN(A1,B1+10)");
+  want_ok("today-arith",  "TODAY()-A1");
+  want_fail("today-arg",  "TODAY(1)");
+  want_fail("rand-arg",   "RAND(1)");
+  want_fail("randb-1arg", "RANDBETWEEN(1)");
+
+  // explicit coercions.
+  want_ok("to-int",       "TO_INT(\"42\")");
+  want_ok("to-float",     "TO_FLOAT(A1)");
+  want_ok("to-str",       "TO_STR(A1)");
+  want_ok("to-bool",      "TO_BOOL(1)");
+  want_ok("to-date",      "TO_DATE(\"2026-06-04\")");
+  want_ok("to-nested",    "TO_INT(TO_STR(A1))");
+  want_fail("to-int-noargs", "TO_INT()");
+  want_fail("to-date-2arg",  "TO_DATE(A1,B1)");
+
   // float / string / bool literals.
   want_ok("float",           "1.5");
   want_ok("float-pi",        "3.14");
@@ -220,6 +241,28 @@ int main() {
   want_ok("string-spaces",   "\"two words\"");
   want_ok("string-concat-shape", "IF(A1,\"yes\",\"no\")");
   want_fail("string-unterminated", "\"abc");
+  want_ok("string-doubled-quote", "\"a\"\"b\"");
+
+  // exponents, #REF!, <>, and the function spellings the printer uses.
+  want_ok("float-exp",       "1e3");
+  want_ok("float-exp-sign",  "2.5E-3");
+  want_ok("float-exp-plus",  "1e+21");
+  want_fail("exp-no-digits", "1e");
+  want_ok("ref-err",         "#REF!+1");
+  want_ok("ref-err-lower",   "#ref!");
+  want_fail("ref-err-bang",  "#REF");
+  want_ok("neq",             "A1<>B1");
+  want_ok("concat",          "CONCAT(\"a\",\"b\")");
+  want_ok("len",             "LEN(\"abc\")");
+  want_ok("substr",          "SUBSTR(\"abc\",0,2)");
+  want_ok("bnot",            "BNOT(TRUE)");
+  want_ok("band",            "BAND(TRUE,FALSE)");
+  want_ok("bor",             "BOR(TRUE,FALSE)");
+  want_ok("fadd",            "FADD(1.5,2.5)");
+  want_ok("fsub",            "FSUB(1.5,2.5)");
+  want_ok("fmul",            "FMUL(1.5,2.5)");
+  want_ok("fdiv",            "FDIV(1.5,2.5)");
+  want_fail("concat-1arg",   "CONCAT(\"a\")");
 
   if (failures == 0) std::printf("OK (all parser cases pass)\n");
   else std::printf("FAILED (%d)\n", failures);

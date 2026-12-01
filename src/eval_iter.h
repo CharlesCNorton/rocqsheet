@@ -1,15 +1,20 @@
 // Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License.
 //
-// Iterative C++ evaluator that mirrors the Rocq specification in
-// theories/Rocqsheet.v.  Crane extracts [eval_expr] as native C++
-// recursion, which blows the call stack on deep formulas; this
-// implementation walks the same logic with an explicit heap-allocated
-// continuation stack so the only growth is in std::vector.
+// Iterative C++ evaluator for the integer fragment of the Rocq
+// specification in theories/Rocqsheet.v.  Crane extracts [eval_expr]
+// as native C++ recursion, which overflows the call stack on deep
+// reference chains; this evaluator keeps its continuations in a
+// std::vector instead.
 //
-// The Rocq side is the spec; this is the implementation.  They match
-// step-for-step (visited-set cycle detection, signed Z arithmetic with
-// saturation, divide-by-zero -> nullopt, empty/literal cells dispatched
-// before recursion).
+// It evaluates integers, references, + - * / % ^, comparisons, IF,
+// NOT, AND, OR, IFERROR, SUM, AVG, MIN, MAX and RANGE_SIZE.  A formula
+// that reaches anything else (a float, string or boolean value, or any
+// other function) is reported as Unsupported, and the caller evaluates
+// the cell with the extracted [eval_cell] instead.  Where it answers, it
+// agrees with [eval_cell] given enough fuel: the same visited-set cycle
+// detection, saturating int64 arithmetic, floored division and
+// modulo, and errors for division by zero, cycles and references off
+// the grid.
 
 #pragma once
 
@@ -20,11 +25,19 @@
 
 namespace formula {
 
-// Evaluate cell [ref] in [sheet], returning std::nullopt on cycle,
-// divide-by-zero, or any other failure mode.  No fuel: termination
-// is guaranteed by the visited-set bound and finite Expr depth.
-std::optional<int64_t> eval_iter(
-    const Rocqsheet::Sheet& sheet,
-    const Rocqsheet::CellRef& ref);
+struct IterResult {
+  enum class Kind { Int, Err, Unsupported };
+  Kind kind;
+  int64_t value;  // meaningful for Kind::Int only
+};
+
+// Evaluate cell [ref] of [sheet].
+IterResult eval_iter_ext(const Rocqsheet::Sheet& sheet,
+                         const Rocqsheet::CellRef& ref);
+
+// The integer value of cell [ref], or std::nullopt when the cell is an
+// error or lies outside the fragment.
+std::optional<int64_t> eval_iter(const Rocqsheet::Sheet& sheet,
+                                 const Rocqsheet::CellRef& ref);
 
 }  // namespace formula

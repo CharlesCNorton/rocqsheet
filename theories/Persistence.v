@@ -18,20 +18,23 @@ Definition CellEntry : Type := int * int * Z.
 
 Definition Persisted : Type := list CellEntry.
 
-(* Serialise: walk all cells, emit an entry for each [CLit n]. *)
+(* Serialise: walk all cells by grid index, emit an entry for each
+   [CLit n]. *)
 
-Fixpoint persist_aux (s : Sheet) (idx fuel : nat) (acc : Persisted) : Persisted :=
+Fixpoint persist_aux (s : Sheet) (idx : int) (fuel : nat) (acc : Persisted)
+  : Persisted :=
   match fuel with
   | O => acc
   | S fuel' =>
-    let r := mkRef (PrimInt63.mod (Uint63.of_Z (Z.of_nat idx)) NUM_COLS)
-                   (PrimInt63.div (Uint63.of_Z (Z.of_nat idx)) NUM_COLS) in
-    let acc' :=
-      match get_cell s r with
-      | CLit n => (ref_col r, ref_row r, n) :: acc
-      | _ => acc
-      end in
-    persist_aux s (S idx) fuel' acc'
+    if PrimInt63.leb GRID_SIZE idx then acc
+    else
+      let r := mkRef (PrimInt63.mod idx NUM_COLS) (PrimInt63.div idx NUM_COLS) in
+      let acc' :=
+        match get_cell s r with
+        | CLit n => (ref_col r, ref_row r, n) :: acc
+        | _ => acc
+        end in
+      persist_aux s (PrimInt63.add idx 1) fuel' acc'
   end.
 
 Definition persist (s : Sheet) : Persisted := persist_aux s 0 60000 [].

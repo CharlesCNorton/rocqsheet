@@ -2,15 +2,16 @@
 (**
    Rocqsheet — a small spreadsheet kernel.
 
-   Models a fixed-size grid of cells.  Each cell is empty, a signed
-   integer literal, or a formula tree of arithmetic over cell
+   Models a fixed-size grid of cells.  Each cell is empty, an integer,
+   a float, a string, a boolean, a date, or a formula tree over cell
    references.  [eval_expr] is total: it carries a fuel parameter
    (a hard termination bound) and a "visited" path of cell refs so
    reference cycles are detected by visited-set membership rather
-   than via fuel exhaustion.
+   than via fuel exhaustion.  Fuel monotonicity is proved in
+   [FuelMonotone].
 
-   The whole module extracts to a single [Rocqsheet] C++ class via
-   the [Crane Extraction] call at the bottom; the generated
+   The module extracts to the [Rocqsheet] C++ class through the
+   [Crane Extraction] call in [RocqsheetMain]; the generated
    [rocqsheet.{h,cpp}] are consumed by the Dear ImGui front-end
    under [src/].
 *)
@@ -27,13 +28,15 @@ Import ListNotations.
 (* Override Z arithmetic so the extracted C++ saturates on int64_t
    overflow rather than wrapping (which is undefined behaviour for
    signed types).  The Rocq proofs are over unbounded Z, so they
-   remain valid; the override only affects extracted runtime. *)
+   remain valid; the override only affects extracted runtime.  The
+   operands are the parameters of the lambda, so each one appears once
+   in the generated code and is evaluated once. *)
 Crane Extract Inlined Constant Z.add =>
-  "([&]() -> int64_t { int64_t _r; if (__builtin_add_overflow(%a0, %a1, &_r)) return ((%a0) < 0) ? INT64_MIN : INT64_MAX; return _r; }())".
+  "([](int64_t _a, int64_t _b) -> int64_t { int64_t _r; if (__builtin_add_overflow(_a, _b, &_r)) return (_a < 0) ? INT64_MIN : INT64_MAX; return _r; }(%a0, %a1))".
 Crane Extract Inlined Constant Z.sub =>
-  "([&]() -> int64_t { int64_t _r; if (__builtin_sub_overflow(%a0, %a1, &_r)) return ((%a0) < 0) ? INT64_MIN : INT64_MAX; return _r; }())".
+  "([](int64_t _a, int64_t _b) -> int64_t { int64_t _r; if (__builtin_sub_overflow(_a, _b, &_r)) return (_a < 0) ? INT64_MIN : INT64_MAX; return _r; }(%a0, %a1))".
 Crane Extract Inlined Constant Z.mul =>
-  "([&]() -> int64_t { int64_t _r; if (__builtin_mul_overflow(%a0, %a1, &_r)) return (((%a0) < 0) != ((%a1) < 0)) ? INT64_MIN : INT64_MAX; return _r; }())".
+  "([](int64_t _a, int64_t _b) -> int64_t { int64_t _r; if (__builtin_mul_overflow(_a, _b, &_r)) return ((_a < 0) != (_b < 0)) ? INT64_MIN : INT64_MAX; return _r; }(%a0, %a1))".
 
 (* Coq's Z.div / Z.modulo are floored; C++ / and % truncate toward
    zero, so the operands' signs must be reconciled or the extracted
@@ -44,12 +47,26 @@ Crane Extract Inlined Constant Z.div =>
 Crane Extract Inlined Constant Z.modulo =>
   "([](int64_t _a, int64_t _b) -> int64_t { if (_b == 0) return INT64_C(0); if (_a == INT64_MIN && _b == -1) return INT64_C(0); int64_t _r = _a % _b; return (_r != 0 && ((_r < 0) != (_b < 0))) ? _r + _b : _r; }(%a0, %a1))".
 
+(* Z.pow by square-and-multiply over the full int64 exponent, saturating
+   to INT64_MIN / INT64_MAX by the sign of the exact result the way the
+   Z.add / Z.mul overrides do; a negative exponent is 0, as in Coq. *)
+Crane Extract Inlined Constant Z.pow =>
+  "([](int64_t _x, int64_t _y) -> int64_t { if (_y < 0) return INT64_C(0); if (_y == 0 || _x == 1) return INT64_C(1); if (_x == 0) return INT64_C(0); if (_x == -1) return (_y & 1) ? INT64_C(-1) : INT64_C(1); const bool _neg = (_x < 0) && (_y & 1); int64_t _r = 1; int64_t _b = _x; int64_t _e = _y; while (true) { if (_e & 1) { if (__builtin_mul_overflow(_r, _b, &_r)) return _neg ? INT64_MIN : INT64_MAX; } _e >>= 1; if (_e == 0) return _r; if (__builtin_mul_overflow(_b, _b, &_b)) return _neg ? INT64_MIN : INT64_MAX; } }(%a0, %a1))".
+
 From Rocqsheet Require Import InsertionSort.
 
 (* Single-character string construction (no upstream Crane
    mapping exists for PrimString.make). *)
 Crane Extract Inlined Constant PrimString.make =>
   "std::string(static_cast<size_t>(%a0), static_cast<char>(%a1))"
+  From "string".
+
+(* No upstream Crane mapping exists for PrimString.compare either.
+   std::string::compare orders the bytes as unsigned char codes, with
+   a proper prefix first, which is the order PrimString.compare gives
+   its char63 codes. *)
+Crane Extract Inlined Constant PrimString.compare =>
+  "([](const std::string& _a, const std::string& _b) -> Comparison { const int _c = _a.compare(_b); return _c < 0 ? Comparison::e_LT : (_c > 0 ? Comparison::e_GT : Comparison::e_EQ); }(%a0, %a1))"
   From "string".
 
 (* Override the upstream PrimString.sub mapping: Coq's sub clamps to
@@ -66,6 +83,47 @@ Module Rocqsheet.
 
 Open Scope int63.
 
+(* The axioms below sit inside the module.  Crane orders the generated
+   header by the dependencies of each file's top-level declarations
+   and does not see the references made from inside a module, so a
+   declaration at this file's top level would place the kernel's
+   struct after the structs that use its CellRef. *)
+
+(* Wall-clock injection for TODAY / NOW.  Opaque to the proofs (the
+   value is host state, not mathematics); the extraction reads the
+   system clock through wall_clock_helpers.h.  TODAY is days since
+   1970-01-01 in local time, NOW is the Unix epoch-second count. *)
+Axiom wall_clock_days : Z.
+Crane Extract Inlined Constant wall_clock_days =>
+  "::wall_clock_helpers::today_days()"
+  From "wall_clock_helpers.h".
+
+Axiom wall_clock_seconds : Z.
+Crane Extract Inlined Constant wall_clock_seconds =>
+  "::wall_clock_helpers::now_seconds()"
+  From "wall_clock_helpers.h".
+
+(* Truncate a float toward zero into Z, for TO_INT over a float
+   operand.  NaN truncates to 0; out-of-range magnitudes clamp to the
+   int64 extremes, mirroring the saturating Z arithmetic. *)
+Axiom float_trunc_z : PrimFloat.float -> Z.
+Crane Extract Inlined Constant float_trunc_z =>
+  "([](double _f) -> int64_t { if (_f != _f) return INT64_C(0); if (_f >= 9223372036854775808.0) return INT64_MAX; if (_f <= -9223372036854775808.0) return INT64_MIN; return static_cast<int64_t>(_f); }(%a0))".
+
+(* Decimal text <-> binary64.  [float_of_literal] converts the text of
+   an unsigned float literal (digits, an optional fraction, an optional
+   e/E exponent) to the nearest double, with out-of-range magnitudes
+   going to infinity or zero; [float_to_literal] prints the shortest
+   text that converts back to the same double, always with a fraction
+   or an exponent so the text reads back as a float. *)
+Axiom float_of_literal : PrimString.string -> PrimFloat.float.
+Crane Extract Inlined Constant float_of_literal =>
+  "::float_text_helpers::from_literal(%a0)" From "float_text_helpers.h".
+
+Axiom float_to_literal : PrimFloat.float -> PrimString.string.
+Crane Extract Inlined Constant float_to_literal =>
+  "::float_text_helpers::to_literal(%a0)" From "float_text_helpers.h".
+
 Definition NUM_COLS : int := 260.
 Definition NUM_ROWS : int := 200.
 Definition GRID_SIZE : int := PrimInt63.mul NUM_COLS NUM_ROWS.
@@ -80,6 +138,28 @@ Definition cellref_eqb (r1 r2 : CellRef) : bool :=
 
 Definition cell_index (r : CellRef) : int :=
   PrimInt63.add (PrimInt63.mul (ref_row r) NUM_COLS) (ref_col r).
+
+(* A reference inside the grid.  Parsed references always are; a
+   reference that a row or column deletion removed is replaced by
+   [ref_invalid], which is not, and evaluates to an error (#REF!). *)
+Definition valid_ref (r : CellRef) : bool :=
+  andb (PrimInt63.ltb (ref_col r) NUM_COLS)
+       (PrimInt63.ltb (ref_row r) NUM_ROWS).
+
+Arguments valid_ref : simpl never.
+
+Definition ref_invalid : CellRef := mkRef NUM_COLS NUM_ROWS.
+
+Theorem ref_invalid_not_valid : valid_ref ref_invalid = false.
+Proof. vm_compute. reflexivity. Qed.
+
+(* One-character strings for the double quote, backslash, newline and
+   carriage return.  Built with [PrimString.make] rather than written
+   as string literals, which the extraction emits unescaped. *)
+Definition dquote_str : PrimString.string := PrimString.make 1 34.
+Definition backslash_str : PrimString.string := PrimString.make 1 92.
+Definition newline_str : PrimString.string := PrimString.make 1 10.
+Definition cr_str : PrimString.string := PrimString.make 1 13.
 
 (* Comparison shape for the IF-aggregate predicates.  The
    criteria of SUMIF / COUNTIF / AVERAGEIF is one of these against a
@@ -492,6 +572,110 @@ Theorem datedif_years_on_anniversary :
                 (date_to_days 2026%Z 6%Z 4%Z) = 26%Z.
 Proof. vm_compute. reflexivity. Qed.
 
+(* ----- Deterministic randomness ----------------------------------- *)
+(* Lehmer / Park-Miller minimal-standard generator over the Mersenne
+   prime 2^31 - 1.  Every intermediate stays far below 2^62, so the
+   extracted saturating Z arithmetic and Coq's exact Z compute the
+   same trajectory — the property the RANDBETWEEN reproducibility
+   guarantee rests on. *)
+Definition RAND_M : Z := 2147483647%Z.
+
+Definition lcg_step (x : Z) : Z :=
+  Z.modulo (Z.mul 48271%Z (Z.modulo x RAND_M)) RAND_M.
+
+(* Per-cell PRNG seed: fold the workbook seed and the committing
+   cell's index into [1, RAND_M - 1] (zero is the lone fixed point of
+   the generator, so it is excluded). *)
+Definition rand_salt (seed ci : Z) : Z :=
+  Z.add (Z.modulo (Z.add (Z.modulo seed RAND_M) (Z.mul ci 65537%Z))
+                  (Z.sub RAND_M 1%Z))
+        1%Z.
+
+Theorem lcg_step_smoke : lcg_step 1%Z = 48271%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem lcg_step_iterates : lcg_step (lcg_step 1%Z) = 182605794%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem lcg_step_no_zero : lcg_step 0%Z = 0%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem rand_salt_in_range :
+  andb (Z.ltb 0%Z (rand_salt 20608%Z 0%Z))
+       (Z.ltb (rand_salt 20608%Z 0%Z) RAND_M) = true.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem rand_salt_negative_seed_in_range :
+  andb (Z.ltb 0%Z (rand_salt (-77)%Z 51999%Z))
+       (Z.ltb (rand_salt (-77)%Z 51999%Z) RAND_M) = true.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem rand_salt_distinct_cells :
+  negb (Z.eqb (rand_salt 20608%Z 0%Z) (rand_salt 20608%Z 1%Z)) = true.
+Proof. vm_compute. reflexivity. Qed.
+
+(* ----- String equality and YYYY-MM-DD scanning -------------------- *)
+
+Definition str_eqb (a b : PrimString.string) : bool :=
+  match PrimString.compare a b with
+  | Eq => true
+  | _ => false
+  end.
+
+Theorem str_eqb_refl_smoke : str_eqb "abc"%pstring "abc"%pstring = true.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem str_eqb_distinct_smoke : str_eqb "abc"%pstring "abd"%pstring = false.
+Proof. vm_compute. reflexivity. Qed.
+
+(* Parse a whole-string YYYY-MM-DD literal into epoch days.  Used by
+   TO_DATE over a string operand; month and day must be in range for
+   the given year (no normalization, matching parse_date_literal's
+   convention on the input side). *)
+Definition str_to_date (s : PrimString.string) : option Z :=
+  let p1 := str_find "-"%pstring s in
+  if Z.leb p1 1%Z then None
+  else
+    let len := PrimString.length s in
+    let i1 := Uint63.of_Z (Z.sub p1 1%Z) in
+    let ystr := PrimString.sub s 0 i1 in
+    let rest_start := PrimInt63.add i1 1 in
+    let rest := PrimString.sub s rest_start (PrimInt63.sub len rest_start) in
+    let p2 := str_find "-"%pstring rest in
+    if Z.leb p2 1%Z then None
+    else
+      let i2 := Uint63.of_Z (Z.sub p2 1%Z) in
+      let mstr := PrimString.sub rest 0 i2 in
+      let d_start := PrimInt63.add i2 1 in
+      let dstr := PrimString.sub rest d_start
+                    (PrimInt63.sub (PrimString.length rest) d_start) in
+      match str_to_z ystr, str_to_z mstr, str_to_z dstr with
+      | Some y, Some m, Some d =>
+        if orb (orb (Z.ltb m 1%Z) (Z.gtb m 12%Z))
+               (orb (Z.ltb d 1%Z) (Z.gtb d (days_in_month y m)))
+        then None
+        else Some (date_to_days y m d)
+      | _, _, _ => None
+      end.
+
+Theorem str_to_date_smoke : str_to_date "2026-06-04"%pstring = Some 20608%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem str_to_date_epoch : str_to_date "1970-01-01"%pstring = Some 0%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem str_to_date_bad_month : str_to_date "2026-13-01"%pstring = None.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem str_to_date_nonleap_feb29 : str_to_date "2026-02-29"%pstring = None.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem str_to_date_garbage : str_to_date "hello"%pstring = None.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem str_to_date_trailing_junk : str_to_date "2026-06-04x"%pstring = None.
+Proof. vm_compute. reflexivity. Qed.
+
 (* Pure decimal rendering (no FFI): peel digits into char codes. *)
 Fixpoint z_to_dec_aux (fuel : nat) (n : Z) (acc : PrimString.string)
   : PrimString.string :=
@@ -771,7 +955,27 @@ Inductive Expr : Type :=
   | EVLookupA : Expr -> CellRef -> CellRef -> Expr -> Expr
   | EHLookupA : Expr -> CellRef -> CellRef -> Expr -> Expr
   | EMatchA   : Expr -> CellRef -> CellRef -> Expr
-  | EDatedif  : Expr -> Expr -> Expr -> Expr.
+  | EDatedif  : Expr -> Expr -> Expr -> Expr
+  (* Wall-clock injection: TODAY() is epoch days, NOW() is Unix
+     epoch seconds.  Both read the opaque wall_clock_* axioms, so a
+     workbook recomputes them on every evaluation. *)
+  | ETodayF : Expr
+  | ENowF   : Expr
+  (* Randomness.  The parser emits ERand / ERandK 0; commit-time
+     [subst_rand] replaces ERand with a baked EFloat draw in [0, 1)
+     and rewrites every ERandK's first field to a fresh Lehmer draw,
+     so a stored formula carries its randomness explicitly and a
+     reload under the same workbook seed reproduces it bit for bit.
+     An ERand surviving to evaluation is an unseeded leftover and
+     errors. *)
+  | ERand  : Expr
+  | ERandK : Z -> Expr -> Expr -> Expr
+  (* Explicit type coercions between the value classes. *)
+  | EToInt   : Expr -> Expr
+  | EToFloat : Expr -> Expr
+  | EToStr   : Expr -> Expr
+  | EToBool  : Expr -> Expr
+  | EToDate  : Expr -> Expr.
 
 Inductive Cell : Type :=
   | CEmpty : Cell
@@ -945,6 +1149,99 @@ Fixpoint float_pow_nat (x : PrimFloat.float) (n : nat) : PrimFloat.float :=
   match n with
   | O    => PrimFloat.of_uint63 1%uint63
   | S n' => PrimFloat.mul x (float_pow_nat x n')
+  end.
+
+(* Exponent magnitude for the float reciprocal of a negative power,
+   capped at 1100 or 1101 with the exponent's parity kept: past 1100
+   every power of an integer |x| >= 2 is an infinity of the same sign,
+   so the reciprocal is the same signed zero, and |x| = 1 depends on
+   parity alone.  The cap keeps the extracted recursion shallow. *)
+Definition neg_pow_exponent (vb : Z) : nat :=
+  if Z.ltb vb (-1100)%Z
+  then (if Z.eqb (Z.modulo vb 2%Z) 0%Z then 1100%nat else 1101%nat)
+  else Z.to_nat (Z.opp vb).
+
+Definition zero_float : PrimFloat.float := PrimFloat.of_uint63 0%uint63.
+
+(* True for every float other than +0 and -0 (NaN included). *)
+Definition float_nonzero (f : PrimFloat.float) : bool :=
+  negb (PrimFloat.eqb f zero_float).
+
+Arguments float_nonzero : simpl never.
+
+(* A float operation's result: NaN surfaces as EErr instead of
+   flowing downstream as a value that compares unequal to itself. *)
+Definition float_result (f : PrimFloat.float) : EvalResult :=
+  if PrimFloat.is_nan f then EErr else EFVal f.
+
+(* The float view of a numeric operand: a float as it is, an integer
+   or a numeric string converted. *)
+Definition num_as_float (r : EvalResult) : option PrimFloat.float :=
+  match r with
+  | EFVal f => Some f
+  | EVal v => Some (float_of_z v)
+  | EValS sv =>
+    match str_to_z sv with
+    | Some v => Some (float_of_z v)
+    | None => None
+    end
+  | EValB _ | EErr | EFuel => None
+  end.
+
+(* Arithmetic and comparison over mixed operands.  Two integer
+   operands (numeric strings included) go through [combine_bin] in Z;
+   a float on either side promotes both operands to float. *)
+Definition combine_num (opz : Z -> Z -> EvalResult)
+    (opf : PrimFloat.float -> PrimFloat.float -> EvalResult)
+    (ra rb : EvalResult) : EvalResult :=
+  match ra, rb with
+  | EFuel, _ => EFuel
+  | _, EFuel => EFuel
+  | EErr, _ => EErr
+  | _, EErr => EErr
+  | EFVal _, _ | _, EFVal _ =>
+    match num_as_float ra, num_as_float rb with
+    | Some fa, Some fb => opf fa fb
+    | _, _ => EErr
+    end
+  | _, _ => combine_bin opz ra rb
+  end.
+
+(* Division in both domains: a zero divisor is an error. *)
+Definition div_zop (va vb : Z) : EvalResult :=
+  if Z.eqb vb 0%Z then EErr else EVal (Z.div va vb).
+
+Definition div_fop (fa fb : PrimFloat.float) : EvalResult :=
+  if float_nonzero fb then float_result (PrimFloat.div fa fb) else EErr.
+
+(* The truth value of an operand: a number or numeric string is true
+   when non-zero, a boolean is itself, any other string has none. *)
+Definition truth_of (r : EvalResult) : option bool :=
+  match r with
+  | EVal v => Some (negb (Z.eqb v 0%Z))
+  | EFVal f => Some (float_nonzero f)
+  | EValB b => Some b
+  | EValS sv =>
+    match str_to_z sv with
+    | Some v => Some (negb (Z.eqb v 0%Z))
+    | None => None
+    end
+  | EErr | EFuel => None
+  end.
+
+(* AND / OR over truth values, as 1 or 0. *)
+Definition combine_truth (op : bool -> bool -> bool)
+    (ra rb : EvalResult) : EvalResult :=
+  match ra, rb with
+  | EFuel, _ => EFuel
+  | _, EFuel => EFuel
+  | EErr, _ => EErr
+  | _, EErr => EErr
+  | _, _ =>
+    match truth_of ra, truth_of rb with
+    | Some a, Some b => EVal (if op a b then 1%Z else 0%Z)
+    | _, _ => EErr
+    end
   end.
 
 (* Per-cell decision helpers for the counting and
@@ -1169,48 +1466,56 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
     | EInt n => EVal n
     | EFloat f => EFVal f
     | ERef r =>
-      if is_visited visited r then EErr
-      else
-        match get_cell s r with
-        | CEmpty   => EVal 0%Z
-        | CLit n   => EVal n
-        | CFloat f => EFVal f
-        | CStr s'  => EValS s'
-        | CBool b  => EValB b
-        | CForm e' => eval_expr fuel' (mark_visited visited r) s e'
-        | CDate d  => EVal d
-        end
+      if valid_ref r then
+        if is_visited visited r then EErr
+        else
+          match get_cell s r with
+          | CEmpty   => EVal 0%Z
+          | CLit n   => EVal n
+          | CFloat f => EFVal f
+          | CStr s'  => EValS s'
+          | CBool b  => EValB b
+          | CForm e' => eval_expr fuel' (mark_visited visited r) s e'
+          | CDate d  => EVal d
+          end
+      else EErr
     | EAdd a b =>
-      combine_bin (fun va vb => EVal (Z.add va vb))
+      combine_num (fun va vb => EVal (Z.add va vb))
+        (fun fa fb => float_result (PrimFloat.add fa fb))
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | ESub a b =>
-      combine_bin (fun va vb => EVal (Z.sub va vb))
+      combine_num (fun va vb => EVal (Z.sub va vb))
+        (fun fa fb => float_result (PrimFloat.sub fa fb))
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EMul a b =>
-      combine_bin (fun va vb => EVal (Z.mul va vb))
+      combine_num (fun va vb => EVal (Z.mul va vb))
+        (fun fa fb => float_result (PrimFloat.mul fa fb))
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EDiv a b =>
-      combine_bin
-        (fun va vb => if Z.eqb vb 0%Z then EErr
-                      else EVal (Z.div va vb))
+      combine_num div_zop div_fop
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EEq a b =>
-      combine_bin
+      combine_num
         (fun va vb => EVal (if Z.eqb va vb then 1%Z else 0%Z))
+        (fun fa fb => EVal (if PrimFloat.eqb fa fb then 1%Z else 0%Z))
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | ELt a b =>
-      combine_bin
+      combine_num
         (fun va vb => EVal (if Z.ltb va vb then 1%Z else 0%Z))
+        (fun fa fb => EVal (if PrimFloat.ltb fa fb then 1%Z else 0%Z))
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EGt a b =>
-      combine_bin
+      combine_num
         (fun va vb => EVal (if Z.gtb va vb then 1%Z else 0%Z))
+        (fun fa fb => EVal (if PrimFloat.ltb fb fa then 1%Z else 0%Z))
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EIf c t e =>
       match eval_expr fuel' visited s c with
       | EVal 0%Z => eval_expr fuel' visited s e
       | EVal _   => eval_expr fuel' visited s t
-      | EFVal _  => eval_expr fuel' visited s t
+      | EFVal f  =>
+        if float_nonzero f then eval_expr fuel' visited s t
+        else eval_expr fuel' visited s e
       | EValS _  => eval_expr fuel' visited s t
       | EValB true  => eval_expr fuel' visited s t
       | EValB false => eval_expr fuel' visited s e
@@ -1223,34 +1528,32 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
                       else EVal (Z.modulo va vb))
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EPow a b =>
-      (* Negative exponents now yield [1 / a^|b|] as a float
-         (when [a <> 0]); previously they returned [EErr]. *)
+      (* A negative exponent with a non-zero base is the float
+         reciprocal [1 / a^|b|]. *)
       combine_bin
         (fun va vb =>
           if Z.ltb vb 0%Z then
             if Z.eqb va 0%Z then EErr
             else
-              let n := Z.to_nat (Z.opp vb) in
-              let pw := float_pow_nat (float_of_z va) n in
+              let pw := float_pow_nat (float_of_z va) (neg_pow_exponent vb) in
               EFVal (PrimFloat.div (PrimFloat.of_uint63 1%uint63) pw)
           else EVal (Z.pow va vb))
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | ENot a =>
       match eval_expr fuel' visited s a with
-      | EVal v => EVal (if Z.eqb v 0%Z then 1%Z else 0%Z)
-      | r => r
+      | EFuel => EFuel
+      | EErr => EErr
+      | ra =>
+        match truth_of ra with
+        | Some b => EVal (if b then 0%Z else 1%Z)
+        | None => EErr
+        end
       end
     | EAnd a b =>
-      combine_bin
-        (fun va vb =>
-          EVal (if andb (negb (Z.eqb va 0%Z)) (negb (Z.eqb vb 0%Z))
-                then 1%Z else 0%Z))
+      combine_truth andb
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EOr a b =>
-      combine_bin
-        (fun va vb =>
-          EVal (if orb (negb (Z.eqb va 0%Z)) (negb (Z.eqb vb 0%Z))
-                then 1%Z else 0%Z))
+      combine_truth orb
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | ESum tl br =>
       walk_rows fuel' WSum CmpEq 0%Z 0 0 visited s
@@ -1638,6 +1941,82 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
         end
       | EFVal _ | EValS _ | EValB _ | EErr => EErr
       end
+    (* Wall clock. *)
+    | ETodayF => EVal wall_clock_days
+    | ENowF => EVal wall_clock_seconds
+    (* Unseeded RAND: only reachable when a commit path skipped
+       [subst_rand]. *)
+    | ERand => EErr
+    (* Seeded RANDBETWEEN: k is the baked Lehmer draw, in
+       [1, RAND_M - 1].  The span guard keeps the modulo width under
+       RAND_M so the saturating extracted subtraction and Coq's exact
+       one classify identically. *)
+    | ERandK k lo hi =>
+      combine_bin
+        (fun vlo vhi =>
+          if Z.ltb vhi vlo then EErr
+          else
+            let span := Z.add (Z.sub vhi vlo) 1%Z in
+            if Z.ltb RAND_M span then EErr
+            else EVal (Z.add vlo (Z.modulo k span)))
+        (eval_expr fuel' visited s lo) (eval_expr fuel' visited s hi)
+    (* Coercions. *)
+    | EToInt a =>
+      match eval_expr fuel' visited s a with
+      | EVal v   => EVal v
+      | EFVal f  => EVal (float_trunc_z f)
+      | EValS sv =>
+        match str_to_z sv with
+        | Some v => EVal v
+        | None => EErr
+        end
+      | EValB b  => EVal (if b then 1%Z else 0%Z)
+      | EErr     => EErr
+      | EFuel    => EFuel
+      end
+    | EToFloat a =>
+      match eval_expr fuel' visited s a with
+      | EVal v   => EFVal (float_of_z v)
+      | EFVal f  => EFVal f
+      | EValB b  => EFVal (float_of_z (if b then 1%Z else 0%Z))
+      | EValS _  => EErr
+      | EErr     => EErr
+      | EFuel    => EFuel
+      end
+    | EToStr a =>
+      match eval_expr fuel' visited s a with
+      | EVal v   => EValS (z_to_dec v)
+      | EValS sv => EValS sv
+      | EValB b  => EValS (if b then "TRUE"%pstring else "FALSE"%pstring)
+      | EFVal _  => EErr
+      | EErr     => EErr
+      | EFuel    => EFuel
+      end
+    | EToBool a =>
+      match eval_expr fuel' visited s a with
+      | EVal v   => EValB (negb (Z.eqb v 0%Z))
+      | EValB b  => EValB b
+      | EValS sv =>
+        if str_eqb (str_upper sv) "TRUE"%pstring then EValB true
+        else if str_eqb (str_upper sv) "FALSE"%pstring then EValB false
+        else EErr
+      | EFVal _  => EErr
+      | EErr     => EErr
+      | EFuel    => EFuel
+      end
+    | EToDate a =>
+      match eval_expr fuel' visited s a with
+      | EVal v   => EVal v
+      | EValS sv =>
+        match str_to_date sv with
+        | Some d => EVal d
+        | None => EErr
+        end
+      | EValB _  => EErr
+      | EFVal _  => EErr
+      | EErr     => EErr
+      | EFuel    => EFuel
+      end
     | EAvg tl br =>
       let lc := cell_col_of tl in
       let hc := cell_col_of br in
@@ -1664,17 +2043,33 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
       | EErr    => eval_expr fuel' visited s fb
       | EFuel   => EFuel
       end
+    (* Float arithmetic.  Overflow saturates to the IEEE
+       infinities; a NaN result (0/0, INF - INF, INF * 0) surfaces as
+       an explicit EErr instead of flowing downstream as a value that
+       compares unequal to itself. *)
     | EFAdd a b =>
-      combine_binf (fun fa fb => EFVal (PrimFloat.add fa fb))
+      combine_binf
+        (fun fa fb =>
+          let r := PrimFloat.add fa fb in
+          if PrimFloat.is_nan r then EErr else EFVal r)
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EFSub a b =>
-      combine_binf (fun fa fb => EFVal (PrimFloat.sub fa fb))
+      combine_binf
+        (fun fa fb =>
+          let r := PrimFloat.sub fa fb in
+          if PrimFloat.is_nan r then EErr else EFVal r)
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EFMul a b =>
-      combine_binf (fun fa fb => EFVal (PrimFloat.mul fa fb))
+      combine_binf
+        (fun fa fb =>
+          let r := PrimFloat.mul fa fb in
+          if PrimFloat.is_nan r then EErr else EFVal r)
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EFDiv a b =>
-      combine_binf (fun fa fb => EFVal (PrimFloat.div fa fb))
+      combine_binf
+        (fun fa fb =>
+          let r := PrimFloat.div fa fb in
+          if PrimFloat.is_nan r then EErr else EFVal r)
         (eval_expr fuel' visited s a) (eval_expr fuel' visited s b)
     | EStr s' => EValS s'
     | EConcat a b =>
@@ -1757,17 +2152,19 @@ with eval_at_ref (fuel : nat) (visited : VisitedSet) (s : Sheet)
   match fuel with
   | O => EFuel
   | S fuel' =>
-    if is_visited visited r then EErr
-    else
-      match get_cell s r with
-      | CEmpty   => EVal 0%Z
-      | CLit n   => EVal n
-      | CFloat f => EFVal f
-      | CStr s'  => EValS s'
-      | CBool b  => EValB b
-      | CForm e  => eval_expr fuel' (mark_visited visited r) s e
-      | CDate d  => EVal d
-      end
+    if valid_ref r then
+      if is_visited visited r then EErr
+      else
+        match get_cell s r with
+        | CEmpty   => EVal 0%Z
+        | CLit n   => EVal n
+        | CFloat f => EFVal f
+        | CStr s'  => EValS s'
+        | CBool b  => EValB b
+        | CForm e  => eval_expr fuel' (mark_visited visited r) s e
+        | CDate d  => EVal d
+        end
+    else EErr
   end
 
 (* The one walker pair (see the WalkKind comment above): [walk_cols]
@@ -1925,6 +2322,225 @@ Definition eval_cell (fuel : nat) (s : Sheet) (r : CellRef) : EvalResult :=
 
 Definition DEFAULT_FUEL : nat := 4000.
 
+(* ----- Commit-time randomness substitution ------------------------ *)
+(* Walk a freshly parsed expression threading the Lehmer state [st]:
+   every ERand bakes into an EFloat draw in [0, 1), every ERandK's
+   first field is rewritten to a fresh integer draw.  Distinct
+   random nodes inside one formula therefore draw distinct values,
+   and re-committing the same source under the same (seed, cell)
+   reproduces the same tree. *)
+Fixpoint subst_rand (st : Z) (e : Expr) : Expr * Z :=
+  match e with
+  | EInt _ | ERef _ | EFloat _ | EStr _ | EBool _
+  | ESum _ _ | EAvg _ _ | ECount _ _ | EMin _ _ | EMax _ _
+  | ECountN _ _ | ECountA _ _
+  | ESumIf _ _ _ _ _ | ECountIf _ _ _ _ | EAvgIf _ _ _ _ _
+  | EVarSamp _ _ | EVarPop _ _ | EStdevSamp _ _ | EStdevPop _ _
+  | EMedian _ _ | EModeV _ _
+  | ETodayF | ENowF => (e, st)
+  | ERand =>
+    let st' := lcg_step st in
+    (EFloat (PrimFloat.div (float_of_z st') (float_of_z RAND_M)), st')
+  | ERandK _ lo hi =>
+    let st' := lcg_step st in
+    let '(lo', st1) := subst_rand st' lo in
+    let '(hi', st2) := subst_rand st1 hi in
+    (ERandK st' lo' hi', st2)
+  | EAdd a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EAdd a' b', st2)
+  | ESub a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (ESub a' b', st2)
+  | EMul a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EMul a' b', st2)
+  | EDiv a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EDiv a' b', st2)
+  | EEq a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EEq a' b', st2)
+  | ELt a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (ELt a' b', st2)
+  | EGt a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EGt a' b', st2)
+  | EIf c t f =>
+    let '(c', st1) := subst_rand st c in
+    let '(t', st2) := subst_rand st1 t in
+    let '(f', st3) := subst_rand st2 f in (EIf c' t' f', st3)
+  | EMod a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EMod a' b', st2)
+  | EPow a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EPow a' b', st2)
+  | ENot a =>
+    let '(a', st1) := subst_rand st a in (ENot a', st1)
+  | EAnd a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EAnd a' b', st2)
+  | EOr a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EOr a' b', st2)
+  | EIfErr a fb =>
+    let '(a', st1) := subst_rand st a in
+    let '(fb', st2) := subst_rand st1 fb in (EIfErr a' fb', st2)
+  | EFAdd a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EFAdd a' b', st2)
+  | EFSub a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EFSub a' b', st2)
+  | EFMul a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EFMul a' b', st2)
+  | EFDiv a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EFDiv a' b', st2)
+  | EConcat a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EConcat a' b', st2)
+  | ELen a =>
+    let '(a', st1) := subst_rand st a in (ELen a', st1)
+  | ESubstr a b c =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in
+    let '(c', st3) := subst_rand st2 c in (ESubstr a' b' c', st3)
+  | EBNot a =>
+    let '(a', st1) := subst_rand st a in (EBNot a', st1)
+  | EBAnd a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EBAnd a' b', st2)
+  | EBOr a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EBOr a' b', st2)
+  | EUpper a =>
+    let '(a', st1) := subst_rand st a in (EUpper a', st1)
+  | ELower a =>
+    let '(a', st1) := subst_rand st a in (ELower a', st1)
+  | ETrim a =>
+    let '(a', st1) := subst_rand st a in (ETrim a', st1)
+  | EFind a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EFind a' b', st2)
+  | EReplaceS a b c d =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in
+    let '(c', st3) := subst_rand st2 c in
+    let '(d', st4) := subst_rand st3 d in (EReplaceS a' b' c' d', st4)
+  | ERank x tl br =>
+    let '(x', st1) := subst_rand st x in (ERank x' tl br, st1)
+  | EPercentile x tl br =>
+    let '(x', st1) := subst_rand st x in (EPercentile x' tl br, st1)
+  | ENpvZ x tl br =>
+    let '(x', st1) := subst_rand st x in (ENpvZ x' tl br, st1)
+  | EVLookup x tl br i =>
+    let '(x', st1) := subst_rand st x in
+    let '(i', st2) := subst_rand st1 i in (EVLookup x' tl br i', st2)
+  | EHLookup x tl br i =>
+    let '(x', st1) := subst_rand st x in
+    let '(i', st2) := subst_rand st1 i in (EHLookup x' tl br i', st2)
+  | EMatchV x tl br =>
+    let '(x', st1) := subst_rand st x in (EMatchV x' tl br, st1)
+  | EIndex tl br a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EIndex tl br a' b', st2)
+  | EDate3 a b c =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in
+    let '(c', st3) := subst_rand st2 c in (EDate3 a' b' c', st3)
+  | EWeekdayF a =>
+    let '(a', st1) := subst_rand st a in (EWeekdayF a', st1)
+  | EEdateF a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EEdateF a' b', st2)
+  | EEomonthF a b =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in (EEomonthF a' b', st2)
+  | EDatedif a b c =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in
+    let '(c', st3) := subst_rand st2 c in (EDatedif a' b' c', st3)
+  | EVLookupA x tl br i =>
+    let '(x', st1) := subst_rand st x in
+    let '(i', st2) := subst_rand st1 i in (EVLookupA x' tl br i', st2)
+  | EHLookupA x tl br i =>
+    let '(x', st1) := subst_rand st x in
+    let '(i', st2) := subst_rand st1 i in (EHLookupA x' tl br i', st2)
+  | EMatchA x tl br =>
+    let '(x', st1) := subst_rand st x in (EMatchA x' tl br, st1)
+  | EToInt a =>
+    let '(a', st1) := subst_rand st a in (EToInt a', st1)
+  | EToFloat a =>
+    let '(a', st1) := subst_rand st a in (EToFloat a', st1)
+  | EToStr a =>
+    let '(a', st1) := subst_rand st a in (EToStr a', st1)
+  | EToBool a =>
+    let '(a', st1) := subst_rand st a in (EToBool a', st1)
+  | EToDate a =>
+    let '(a', st1) := subst_rand st a in (EToDate a', st1)
+  end.
+
+(* Bake the randomness of a freshly parsed formula for cell index
+   [ci] under workbook seed [seed]. *)
+Definition seed_formula (seed ci : Z) (e : Expr) : Expr :=
+  fst (subst_rand (rand_salt seed ci) e).
+
+Theorem subst_rand_pure_tree_unchanged :
+  forall st a b, subst_rand st (EAdd (EInt a) (EInt b))
+                 = (EAdd (EInt a) (EInt b), st).
+Proof. reflexivity. Qed.
+
+Theorem subst_rand_bakes_rand :
+  match fst (subst_rand 1%Z ERand) with
+  | EFloat _ => True
+  | _ => False
+  end.
+Proof. vm_compute. exact I. Qed.
+
+Theorem subst_rand_distinct_draws :
+  match fst (subst_rand 1%Z
+               (EAdd (ERandK 0%Z (EInt 1%Z) (EInt 1000000%Z))
+                     (ERandK 0%Z (EInt 1%Z) (EInt 1000000%Z)))) with
+  | EAdd (ERandK k1 _ _) (ERandK k2 _ _) => negb (Z.eqb k1 k2) = true
+  | _ => False
+  end.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem seed_formula_deterministic :
+  seed_formula 20608%Z 5%Z (ERandK 0%Z (EInt 1%Z) (EInt 6%Z))
+  = seed_formula 20608%Z 5%Z (ERandK 0%Z (EInt 1%Z) (EInt 6%Z)).
+Proof. reflexivity. Qed.
+
+(* The baked draw lands in [lo, hi] through the evaluator. *)
+Theorem eval_randk_in_span :
+  match seed_formula 20608%Z 5%Z (ERandK 0%Z (EInt 1%Z) (EInt 6%Z)) with
+  | ERandK k lo hi =>
+    match eval_expr 3 empty_visited new_sheet (ERandK k lo hi) with
+    | EVal v => andb (Z.leb 1%Z v) (Z.leb v 6%Z) = true
+    | _ => False
+    end
+  | _ => False
+  end.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_randk_concrete :
+  eval_expr 3 empty_visited new_sheet
+    (ERandK 7%Z (EInt 1%Z) (EInt 6%Z)) = EVal 2%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_randk_reversed_err :
+  eval_expr 3 empty_visited new_sheet
+    (ERandK 7%Z (EInt 6%Z) (EInt 1%Z)) = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_rand_unseeded_err :
+  eval_expr 3 empty_visited new_sheet ERand = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
 Definition smoke : EvalResult :=
   let a1 := mkRef 0 0 in
   let b1 := mkRef 1 0 in
@@ -2026,13 +2642,18 @@ Proof. vm_compute. reflexivity. Qed.
 Theorem is_visited_eval_ref_err : forall fuel visited s r,
   is_visited visited r = true ->
   eval_expr (S fuel) visited s (ERef r) = EErr.
+Proof.
+  intros fuel visited s r H. simpl.
+  destruct (valid_ref r); [rewrite H|]; reflexivity.
+Qed.
+
+(* A reference outside the grid (#REF!) is an error. *)
+Theorem invalid_ref_eval_err : forall fuel visited s r,
+  valid_ref r = false ->
+  eval_expr (S fuel) visited s (ERef r) = EErr.
 Proof. intros fuel visited s r H. simpl. rewrite H. reflexivity. Qed.
 
 (* --- Friendly preconditions for callers ----------------------------- *)
-
-Definition valid_ref (r : CellRef) : bool :=
-  andb (PrimInt63.ltb (ref_col r) NUM_COLS)
-       (PrimInt63.ltb (ref_row r) NUM_ROWS).
 
 Lemma length_new_sheet : PrimArray.length new_sheet = GRID_SIZE.
 Proof. vm_compute. reflexivity. Qed.
@@ -2174,801 +2795,6 @@ Proof.
   subst. reflexivity.
 Qed.
 
-(* --- Fuel monotonicity over the three-state result --------------- *)
-
-Lemma combine_bin_left_not_fuel :
-  forall op ra rb,
-    combine_bin op ra rb <> EFuel ->
-    ra <> EFuel.
-Proof. intros op ra rb H Heq. subst. simpl in H. congruence. Qed.
-
-Lemma combine_bin_right_not_fuel :
-  forall op ra rb,
-    combine_bin op ra rb <> EFuel ->
-    rb <> EFuel.
-Proof.
-  intros op ra rb H Heq. subst. destruct ra; simpl in H; congruence.
-Qed.
-
-Lemma combine_bin_monotone_eq :
-  forall op ra ra' rb rb',
-    (ra <> EFuel -> ra' = ra) ->
-    (rb <> EFuel -> rb' = rb) ->
-    combine_bin op ra rb <> EFuel ->
-    combine_bin op ra' rb' = combine_bin op ra rb.
-Proof.
-  intros op ra ra' rb rb' Ha Hb Hnf.
-  rewrite (Ha (combine_bin_left_not_fuel _ _ _ Hnf)).
-  rewrite (Hb (combine_bin_right_not_fuel _ _ _ Hnf)).
-  reflexivity.
-Qed.
-
-Lemma combine_binf_left_not_fuel :
-  forall op ra rb,
-    combine_binf op ra rb <> EFuel ->
-    ra <> EFuel.
-Proof. intros op ra rb H Heq. subst. simpl in H. congruence. Qed.
-
-Lemma combine_binf_right_not_fuel :
-  forall op ra rb,
-    combine_binf op ra rb <> EFuel ->
-    rb <> EFuel.
-Proof.
-  intros op ra rb H Heq. subst. destruct ra; simpl in H; congruence.
-Qed.
-
-Lemma combine_binf_monotone_eq :
-  forall op ra ra' rb rb',
-    (ra <> EFuel -> ra' = ra) ->
-    (rb <> EFuel -> rb' = rb) ->
-    combine_binf op ra rb <> EFuel ->
-    combine_binf op ra' rb' = combine_binf op ra rb.
-Proof.
-  intros op ra ra' rb rb' Ha Hb Hnf.
-  rewrite (Ha (combine_binf_left_not_fuel _ _ _ Hnf)).
-  rewrite (Hb (combine_binf_right_not_fuel _ _ _ Hnf)).
-  reflexivity.
-Qed.
-
-Lemma combine_bins_left_not_fuel :
-  forall op ra rb,
-    combine_bins op ra rb <> EFuel ->
-    ra <> EFuel.
-Proof. intros op ra rb H Heq. subst. simpl in H. congruence. Qed.
-
-Lemma combine_bins_right_not_fuel :
-  forall op ra rb,
-    combine_bins op ra rb <> EFuel ->
-    rb <> EFuel.
-Proof.
-  intros op ra rb H Heq. subst. destruct ra; simpl in H; congruence.
-Qed.
-
-Lemma combine_bins_monotone_eq :
-  forall op ra ra' rb rb',
-    (ra <> EFuel -> ra' = ra) ->
-    (rb <> EFuel -> rb' = rb) ->
-    combine_bins op ra rb <> EFuel ->
-    combine_bins op ra' rb' = combine_bins op ra rb.
-Proof.
-  intros op ra ra' rb rb' Ha Hb Hnf.
-  rewrite (Ha (combine_bins_left_not_fuel _ _ _ Hnf)).
-  rewrite (Hb (combine_bins_right_not_fuel _ _ _ Hnf)).
-  reflexivity.
-Qed.
-
-Lemma fuel_monotone_all : forall fuel,
-  (forall e fuel' visited s,
-     fuel <= fuel' ->
-     eval_expr fuel visited s e <> EFuel ->
-     eval_expr fuel' visited s e = eval_expr fuel visited s e) /\
-  (forall r fuel' visited s,
-     fuel <= fuel' ->
-     eval_at_ref fuel visited s r <> EFuel ->
-     eval_at_ref fuel' visited s r = eval_at_ref fuel visited s r) /\
-  (forall k op lit dc dr col hc row acc fuel' visited s,
-     fuel <= fuel' ->
-     walk_cols fuel k op lit dc dr visited s col hc row acc <> EFuel ->
-     walk_cols fuel' k op lit dc dr visited s col hc row acc =
-     walk_cols fuel k op lit dc dr visited s col hc row acc) /\
-  (forall k op lit dc dr lc hc row hr acc fuel' visited s,
-     fuel <= fuel' ->
-     walk_rows fuel k op lit dc dr visited s lc hc row hr acc <> EFuel ->
-     walk_rows fuel' k op lit dc dr visited s lc hc row hr acc =
-     walk_rows fuel k op lit dc dr visited s lc hc row hr acc) /\
-  (forall col hc row acc fuel' visited s,
-     fuel <= fuel' ->
-     walk_list_cols fuel visited s col hc row acc <> None ->
-     walk_list_cols fuel' visited s col hc row acc =
-     walk_list_cols fuel visited s col hc row acc) /\
-  (forall lc hc row hr acc fuel' visited s,
-     fuel <= fuel' ->
-     walk_list_rows fuel visited s lc hc row hr acc <> None ->
-     walk_list_rows fuel' visited s lc hc row hr acc =
-     walk_list_rows fuel visited s lc hc row hr acc) /\
-  (forall x dx dy col row hc hr step approx bs bv fuel' visited s,
-     fuel <= fuel' ->
-     lookup_scan fuel x dx dy visited s col row hc hr step approx bs bv
-       <> EFuel ->
-     lookup_scan fuel' x dx dy visited s col row hc hr step approx bs bv =
-     lookup_scan fuel x dx dy visited s col row hc hr step approx bs bv).
-Proof.
-  induction fuel as [|fuel IH].
-  - split; [|split; [|split; [|split; [|split; [|split]]]]];
-      intros until s; intros _ Hnf; simpl in *; congruence.
-  - destruct IH as [IHe [IHr [IHwc [IHwr [IHlc [IHlr IHls]]]]]].
-    split; [|split; [|split; [|split; [|split; [|split]]]]].
-    + (* eval_expr *)
-      intros e fuel' visited s Hle Hnf.
-      destruct fuel' as [|fuel']; [lia|].
-      assert (Hle' : fuel <= fuel') by lia.
-      simpl in Hnf. simpl.
-      destruct e;
-        try (apply combine_bin_monotone_eq; try assumption;
-             intros Hr; apply IHe; assumption);
-        try (apply combine_binf_monotone_eq; try assumption;
-             intros Hr; apply IHe; assumption);
-        try (apply combine_bins_monotone_eq; try assumption;
-             intros Hr; apply IHe; assumption).
-      * reflexivity.
-      * destruct (is_visited visited c); [reflexivity|].
-        destruct (get_cell s c); try reflexivity.
-        apply IHe; assumption.
-      * (* EIf *)
-        destruct (eval_expr fuel visited s e1) eqn:Ec; try congruence.
-        -- rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ec.
-           destruct z; apply IHe; assumption.
-        -- (* EFVal: nonzero/non-NaN takes the then branch. *)
-           rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ec.
-           apply IHe; assumption.
-        -- (* EValS: any string is truthy. *)
-           rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ec.
-           apply IHe; assumption.
-        -- (* EValB: dispatch on the literal bool. *)
-           rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ec.
-           destruct b; apply IHe; assumption.
-        -- rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ec. reflexivity.
-      * (* ENot *)
-        destruct (eval_expr fuel visited s e) eqn:Ea; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ea; reflexivity.
-      * (* ESum *)
-        apply IHwr; assumption.
-      * (* EAvg *)
-        destruct (orb (PrimInt63.ltb (cell_col_of c0) (cell_col_of c))
-                      (PrimInt63.ltb (cell_row_of c0) (cell_row_of c))).
-        -- reflexivity.
-        -- destruct (Z.eqb _ 0%Z); [reflexivity|].
-           destruct (walk_rows fuel _ _ _ _ _ _ _ _ _ _ _ _) eqn:Esr;
-             try congruence;
-             rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-             rewrite Esr; reflexivity.
-      * (* ECount *)
-        destruct (orb _ _); reflexivity.
-      * (* EIfErr *)
-        destruct (eval_expr fuel visited s e1) eqn:Ea.
-        -- rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ea. reflexivity.
-        -- (* EFVal: passthrough *)
-           rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ea. reflexivity.
-        -- (* EValS: passthrough *)
-           rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ea. reflexivity.
-        -- (* EValB: passthrough *)
-           rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ea. reflexivity.
-        -- rewrite (IHe e1 fuel' visited s Hle') by congruence.
-           rewrite Ea.
-           apply IHe; assumption.
-        -- congruence.
-      * (* EFloat *) reflexivity.
-      * (* EStr *) reflexivity.
-      * (* ELen *)
-        destruct (eval_expr fuel visited s e) eqn:Ea; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ea; reflexivity.
-      * (* ESubstr *)
-        destruct (eval_expr fuel visited s e1) eqn:Es;
-        destruct (eval_expr fuel visited s e2) eqn:Estart;
-        destruct (eval_expr fuel visited s e3) eqn:Elen;
-        try congruence;
-        try (rewrite (IHe e1 fuel' visited s Hle') by congruence;
-             rewrite (IHe e2 fuel' visited s Hle') by congruence;
-             rewrite (IHe e3 fuel' visited s Hle') by congruence;
-             rewrite Es, Estart, Elen; reflexivity).
-      * (* EBool *) reflexivity.
-      * (* EBNot *)
-        destruct (eval_expr fuel visited s e) eqn:Ea; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ea; reflexivity.
-      * (* EBAnd *)
-        destruct (eval_expr fuel visited s e1) eqn:Ea;
-        destruct (eval_expr fuel visited s e2) eqn:Eb;
-        try congruence;
-        try (rewrite (IHe e1 fuel' visited s Hle') by congruence;
-             rewrite (IHe e2 fuel' visited s Hle') by congruence;
-             rewrite Ea, Eb; reflexivity).
-      * (* EBOr *)
-        destruct (eval_expr fuel visited s e1) eqn:Ea;
-        destruct (eval_expr fuel visited s e2) eqn:Eb;
-        try congruence;
-        try (rewrite (IHe e1 fuel' visited s Hle') by congruence;
-             rewrite (IHe e2 fuel' visited s Hle') by congruence;
-             rewrite Ea, Eb; reflexivity).
-      * (* EMin *)
-        destruct (orb (PrimInt63.ltb (cell_col_of c0) (cell_col_of c))
-                      (PrimInt63.ltb (cell_row_of c0) (cell_row_of c)));
-          [reflexivity|].
-        destruct (eval_at_ref fuel visited s
-                              (mkRef (cell_col_of c) (cell_row_of c)))
-          eqn:Eat; try congruence;
-          rewrite (IHr _ fuel' visited s Hle') by congruence;
-          rewrite Eat;
-          try reflexivity.
-        apply IHwr; assumption.
-      * (* EMax *)
-        destruct (orb (PrimInt63.ltb (cell_col_of c0) (cell_col_of c))
-                      (PrimInt63.ltb (cell_row_of c0) (cell_row_of c)));
-          [reflexivity|].
-        destruct (eval_at_ref fuel visited s
-                              (mkRef (cell_col_of c) (cell_row_of c)))
-          eqn:Eat; try congruence;
-          rewrite (IHr _ fuel' visited s Hle') by congruence;
-          rewrite Eat;
-          try reflexivity.
-        apply IHwr; assumption.
-      * (* ECountN *)
-        apply IHwr; assumption.
-      * (* ECountA *)
-        apply IHwr; assumption.
-      * (* ESumIf *)
-        apply IHwr; assumption.
-      * (* ECountIf *)
-        apply IHwr; assumption.
-      * (* EAvgIf *)
-        destruct (walk_rows fuel WAggCnt _ _ _ _ _ _ _ _ _ _ _) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E1;
-          try reflexivity.
-        simpl.
-        destruct (Z.eqb _ 0%Z); [reflexivity|].
-        destruct (walk_rows fuel WAggSum _ _ _ _ _ _ _ _ _ _ _) eqn:E2;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E2;
-          reflexivity.
-      * (* EVarSamp *)
-        destruct (walk_rows fuel WCountV _ _ _ _ _ _ _ _ _ _ _) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E1;
-          try reflexivity.
-        destruct (walk_rows fuel WSumN _ _ _ _ _ _ _ _ _ _ _) eqn:E2;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E2;
-          try reflexivity.
-        destruct (walk_rows fuel WSumSqN _ _ _ _ _ _ _ _ _ _ _) eqn:E3;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E3;
-          reflexivity.
-      * (* EVarPop *)
-        destruct (walk_rows fuel WCountV _ _ _ _ _ _ _ _ _ _ _) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E1;
-          try reflexivity.
-        destruct (walk_rows fuel WSumN _ _ _ _ _ _ _ _ _ _ _) eqn:E2;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E2;
-          try reflexivity.
-        destruct (walk_rows fuel WSumSqN _ _ _ _ _ _ _ _ _ _ _) eqn:E3;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E3;
-          reflexivity.
-      * (* EStdevSamp *)
-        unfold stdev_combine in Hnf.
-        destruct (walk_rows fuel WCountV _ _ _ _ _ _ _ _ _ _ _) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E1;
-          try reflexivity.
-        destruct (walk_rows fuel WSumN _ _ _ _ _ _ _ _ _ _ _) eqn:E2;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E2;
-          try reflexivity.
-        destruct (walk_rows fuel WSumSqN _ _ _ _ _ _ _ _ _ _ _) eqn:E3;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E3;
-          reflexivity.
-      * (* EStdevPop *)
-        unfold stdev_combine in Hnf.
-        destruct (walk_rows fuel WCountV _ _ _ _ _ _ _ _ _ _ _) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E1;
-          try reflexivity.
-        destruct (walk_rows fuel WSumN _ _ _ _ _ _ _ _ _ _ _) eqn:E2;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E2;
-          try reflexivity.
-        destruct (walk_rows fuel WSumSqN _ _ _ _ _ _ _ _ _ _ _) eqn:E3;
-          simpl in Hnf; try congruence;
-          rewrite (IHwr _ _ _ _ _ _ _ _ _ _ _ _ _ Hle') by congruence;
-          rewrite E3;
-          reflexivity.
-      * (* EUpper *)
-        destruct (eval_expr fuel visited s e) eqn:Ea; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ea; reflexivity.
-      * (* ELower *)
-        destruct (eval_expr fuel visited s e) eqn:Ea; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ea; reflexivity.
-      * (* ETrim *)
-        destruct (eval_expr fuel visited s e) eqn:Ea; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ea; reflexivity.
-      * (* EReplaceS *)
-        destruct (eval_expr fuel visited s e1) eqn:Et;
-        destruct (eval_expr fuel visited s e2) eqn:Es;
-        destruct (eval_expr fuel visited s e3) eqn:Ec;
-        destruct (eval_expr fuel visited s e4) eqn:Er;
-        try congruence;
-        try (rewrite (IHe e1 fuel' visited s Hle') by congruence;
-             rewrite (IHe e2 fuel' visited s Hle') by congruence;
-             rewrite (IHe e3 fuel' visited s Hle') by congruence;
-             rewrite (IHe e4 fuel' visited s Hle') by congruence;
-             rewrite Et, Es, Ec, Er; reflexivity).
-      * (* EMedian *)
-        destruct (walk_list_rows fuel visited s _ _ _ _ nil) eqn:El;
-          simpl in Hnf; try congruence;
-          rewrite (IHlr _ _ _ _ _ fuel' visited s Hle') by congruence;
-          rewrite El;
-          reflexivity.
-      * (* EModeV *)
-        destruct (walk_list_rows fuel visited s _ _ _ _ nil) eqn:El;
-          simpl in Hnf; try congruence;
-          rewrite (IHlr _ _ _ _ _ fuel' visited s Hle') by congruence;
-          rewrite El;
-          reflexivity.
-      * (* ERank *)
-        destruct (eval_expr fuel visited s e) eqn:Ex;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ex;
-          try reflexivity.
-        destruct (walk_list_rows fuel visited s _ _ _ _ nil) eqn:El;
-          simpl in Hnf; try congruence;
-          rewrite (IHlr _ _ _ _ _ fuel' visited s Hle') by congruence;
-          rewrite El;
-          reflexivity.
-      * (* EPercentile *)
-        destruct (eval_expr fuel visited s e) eqn:Ex;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ex;
-          try reflexivity.
-        destruct (walk_list_rows fuel visited s _ _ _ _ nil) eqn:El;
-          simpl in Hnf; try congruence;
-          rewrite (IHlr _ _ _ _ _ fuel' visited s Hle') by congruence;
-          rewrite El;
-          reflexivity.
-      * (* ENpvZ *)
-        destruct (eval_expr fuel visited s e) eqn:Ex;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ex;
-          try reflexivity.
-        destruct (Z.ltb _ 1%Z); [reflexivity|].
-        destruct (walk_list_rows fuel visited s _ _ _ _ nil) eqn:El;
-          simpl in Hnf; try congruence;
-          rewrite (IHlr _ _ _ _ _ fuel' visited s Hle') by congruence;
-          rewrite El;
-          reflexivity.
-      * (* EVLookup *)
-        destruct (eval_expr fuel visited s e1) eqn:Ex;
-          destruct (eval_expr fuel visited s e2) eqn:Ei;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e1 fuel' visited s Hle') by congruence;
-          rewrite (IHe e2 fuel' visited s Hle') by congruence;
-          rewrite Ex, Ei;
-          try reflexivity.
-        destruct (orb _ _); [reflexivity|].
-        destruct (lookup_scan fuel _ _ _ visited s _ _ _ _ _ _ _ _)
-          eqn:Eh;
-          simpl in Hnf; try congruence;
-          rewrite (IHls _ _ _ _ _ _ _ _ _ _ _ fuel' visited s Hle')
-            by congruence;
-          rewrite Eh;
-          try reflexivity.
-        destruct (eval_at_ref fuel visited s (mkRef _ _)) eqn:Er;
-          try congruence;
-          rewrite (IHr _ fuel' visited s Hle') by congruence;
-          rewrite Er; reflexivity.
-      * (* EHLookup *)
-        destruct (eval_expr fuel visited s e1) eqn:Ex;
-          destruct (eval_expr fuel visited s e2) eqn:Ei;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e1 fuel' visited s Hle') by congruence;
-          rewrite (IHe e2 fuel' visited s Hle') by congruence;
-          rewrite Ex, Ei;
-          try reflexivity.
-        destruct (orb _ _); [reflexivity|].
-        destruct (lookup_scan fuel _ _ _ visited s _ _ _ _ _ _ _ _)
-          eqn:Eh;
-          simpl in Hnf; try congruence;
-          rewrite (IHls _ _ _ _ _ _ _ _ _ _ _ fuel' visited s Hle')
-            by congruence;
-          rewrite Eh;
-          try reflexivity.
-        destruct (eval_at_ref fuel visited s (mkRef _ _)) eqn:Er;
-          try congruence;
-          rewrite (IHr _ fuel' visited s Hle') by congruence;
-          rewrite Er; reflexivity.
-      * (* EMatchV *)
-        destruct (eval_expr fuel visited s e) eqn:Ex;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ex;
-          try reflexivity.
-        destruct (lookup_scan fuel _ _ _ visited s _ _ _ _ _ _ _ _)
-          eqn:Eh;
-          simpl in Hnf; try congruence;
-          rewrite (IHls _ _ _ _ _ _ _ _ _ _ _ fuel' visited s Hle')
-            by congruence;
-          rewrite Eh;
-          reflexivity.
-      * (* EIndex *)
-        destruct (eval_expr fuel visited s e1) eqn:Ex;
-          destruct (eval_expr fuel visited s e2) eqn:Ei;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e1 fuel' visited s Hle') by congruence;
-          rewrite (IHe e2 fuel' visited s Hle') by congruence;
-          rewrite Ex, Ei;
-          try reflexivity.
-        destruct (orb _ _); [reflexivity|].
-        destruct (eval_at_ref fuel visited s (mkRef _ _)) eqn:Er;
-          try congruence;
-          rewrite (IHr _ fuel' visited s Hle') by congruence;
-          rewrite Er; reflexivity.
-      * (* EDate3 *)
-        destruct (eval_expr fuel visited s e1) eqn:Ey;
-        destruct (eval_expr fuel visited s e2) eqn:Em;
-        destruct (eval_expr fuel visited s e3) eqn:Ed;
-        try congruence;
-        try (rewrite (IHe e1 fuel' visited s Hle') by congruence;
-             rewrite (IHe e2 fuel' visited s Hle') by congruence;
-             rewrite (IHe e3 fuel' visited s Hle') by congruence;
-             rewrite Ey, Em, Ed; reflexivity).
-      * (* EWeekdayF *)
-        destruct (eval_expr fuel visited s e) eqn:Ea; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ea; reflexivity.
-      * (* EVLookupA *)
-        destruct (eval_expr fuel visited s e1) eqn:Ex;
-          destruct (eval_expr fuel visited s e2) eqn:Ei;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e1 fuel' visited s Hle') by congruence;
-          rewrite (IHe e2 fuel' visited s Hle') by congruence;
-          rewrite Ex, Ei;
-          try reflexivity.
-        destruct (orb _ _); [reflexivity|].
-        destruct (lookup_scan fuel _ _ _ visited s _ _ _ _ _ _ _ _)
-          eqn:Eh;
-          simpl in Hnf; try congruence;
-          rewrite (IHls _ _ _ _ _ _ _ _ _ _ _ fuel' visited s Hle')
-            by congruence;
-          rewrite Eh;
-          try reflexivity.
-        destruct (eval_at_ref fuel visited s (mkRef _ _)) eqn:Er;
-          try congruence;
-          rewrite (IHr _ fuel' visited s Hle') by congruence;
-          rewrite Er; reflexivity.
-      * (* EHLookupA *)
-        destruct (eval_expr fuel visited s e1) eqn:Ex;
-          destruct (eval_expr fuel visited s e2) eqn:Ei;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e1 fuel' visited s Hle') by congruence;
-          rewrite (IHe e2 fuel' visited s Hle') by congruence;
-          rewrite Ex, Ei;
-          try reflexivity.
-        destruct (orb _ _); [reflexivity|].
-        destruct (lookup_scan fuel _ _ _ visited s _ _ _ _ _ _ _ _)
-          eqn:Eh;
-          simpl in Hnf; try congruence;
-          rewrite (IHls _ _ _ _ _ _ _ _ _ _ _ fuel' visited s Hle')
-            by congruence;
-          rewrite Eh;
-          try reflexivity.
-        destruct (eval_at_ref fuel visited s (mkRef _ _)) eqn:Er;
-          try congruence;
-          rewrite (IHr _ fuel' visited s Hle') by congruence;
-          rewrite Er; reflexivity.
-      * (* EMatchA *)
-        destruct (eval_expr fuel visited s e) eqn:Ex;
-          simpl in Hnf; try congruence;
-          rewrite (IHe e fuel' visited s Hle') by congruence;
-          rewrite Ex;
-          try reflexivity.
-        destruct (lookup_scan fuel _ _ _ visited s _ _ _ _ _ _ _ _)
-          eqn:Eh;
-          simpl in Hnf; try congruence;
-          rewrite (IHls _ _ _ _ _ _ _ _ _ _ _ fuel' visited s Hle')
-            by congruence;
-          rewrite Eh;
-          reflexivity.
-      * (* EDatedif *)
-        destruct (eval_expr fuel visited s e1) eqn:Ea;
-        destruct (eval_expr fuel visited s e2) eqn:Eb;
-        destruct (eval_expr fuel visited s e3) eqn:Eu;
-        try congruence;
-        try (rewrite (IHe e1 fuel' visited s Hle') by congruence;
-             rewrite (IHe e2 fuel' visited s Hle') by congruence;
-             rewrite (IHe e3 fuel' visited s Hle') by congruence;
-             rewrite Ea, Eb, Eu; reflexivity).
-    + (* Eval_at_ref *)
-      intros r fuel' visited s Hle Hnf.
-      destruct fuel' as [|fuel']; [lia|].
-      assert (Hle' : fuel <= fuel') by lia.
-      simpl in *.
-      destruct (is_visited visited r); [reflexivity|].
-      destruct (get_cell s r); try reflexivity.
-      apply IHe; assumption.
-    + (* Walk_cols *)
-      intros k op lit dc dr col hc row acc fuel' visited s Hle Hnf.
-      destruct fuel' as [|fuel']; [lia|].
-      assert (Hle' : fuel <= fuel') by lia.
-      simpl in Hnf. simpl.
-      destruct (PrimInt63.ltb hc col); [reflexivity|].
-      destruct k; simpl in Hnf; simpl.
-      * (* WSum *)
-        destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHr (mkRef col row) fuel' visited s Hle') by congruence;
-          rewrite E1;
-          simpl;
-          first [ apply IHwc; assumption | reflexivity ].
-      * (* WMin *)
-        destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHr (mkRef col row) fuel' visited s Hle') by congruence;
-          rewrite E1;
-          simpl;
-          first [ apply IHwc; assumption | reflexivity ].
-      * (* WMax *)
-        destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHr (mkRef col row) fuel' visited s Hle') by congruence;
-          rewrite E1;
-          simpl;
-          first [ apply IHwc; assumption | reflexivity ].
-      * (* WCountN: count_contrib consults the evaluation result only
-           for formula cells; everywhere else conversion discards it,
-           so the eval_at_ref rewrite is attempted but optional (it is
-           unprovable exactly when the result is also ignored). *)
-        destruct (get_cell s (mkRef col row)) eqn:Hc;
-          destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          try (rewrite (IHr (mkRef col row) fuel' visited s Hle')
-                 by congruence;
-               rewrite E1);
-          simpl; apply IHwc; assumption.
-      * (* WCountA *)
-        destruct (get_cell s (mkRef col row)) eqn:Hc;
-          destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          try (rewrite (IHr (mkRef col row) fuel' visited s Hle')
-                 by congruence;
-               rewrite E1);
-          simpl; apply IHwc; assumption.
-      * (* WAggSum: the guard picks the second read's target *)
-        destruct (andb (andb (PrimInt63.leb 0 (PrimInt63.add col dc))
-                             (PrimInt63.ltb (PrimInt63.add col dc) NUM_COLS))
-                       (andb (PrimInt63.leb 0 (PrimInt63.add row dr))
-                             (PrimInt63.ltb (PrimInt63.add row dr) NUM_ROWS)))
-          eqn:Eg.
-        -- (* Guard ok: distinct criteria and sum reads *)
-           destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-             simpl in Hnf; try congruence;
-             rewrite (IHr (mkRef col row) fuel' visited s Hle')
-               by congruence;
-             rewrite E1;
-             try (simpl; apply IHwc; assumption).
-           (* EVal: expose the predicate with simpl first, then case
-              on it — the matched branch forces the sum read. *)
-           simpl.
-           destruct (cmp_holds op z lit) eqn:Ec.
-           ++ destruct (eval_at_ref fuel visited s
-                          (mkRef (PrimInt63.add col dc)
-                                 (PrimInt63.add row dr))) eqn:E2;
-                simpl in Hnf; try congruence;
-                rewrite (IHr _ fuel' visited s Hle') by congruence;
-                rewrite E2;
-                simpl; apply IHwc; assumption.
-           ++ apply IHwc; assumption.
-        -- (* Guard failed: the second read re-targets the criteria
-              cell, so the one rewrite covers both occurrences *)
-           destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-             simpl in Hnf; try congruence;
-             rewrite (IHr (mkRef col row) fuel' visited s Hle')
-               by congruence;
-             rewrite E1;
-             simpl;
-             try (apply IHwc; assumption);
-             destruct (cmp_holds _ _ _);
-             simpl; apply IHwc; assumption.
-      * (* WAggCnt: the second read re-targets the criteria cell *)
-        destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          rewrite (IHr (mkRef col row) fuel' visited s Hle') by congruence;
-          rewrite E1;
-          simpl;
-          try (apply IHwc; assumption);
-          destruct (cmp_holds _ _ _);
-          simpl; apply IHwc; assumption.
-      * (* WCountV: the cell is consulted only to skip empties, so
-           the eval_at_ref rewrite is attempted but optional. *)
-        destruct (get_cell s (mkRef col row)) eqn:Hc;
-          destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          try (rewrite (IHr (mkRef col row) fuel' visited s Hle')
-                 by congruence;
-               rewrite E1);
-          simpl; apply IHwc; assumption.
-      * (* WSumN *)
-        destruct (get_cell s (mkRef col row)) eqn:Hc;
-          destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          try (rewrite (IHr (mkRef col row) fuel' visited s Hle')
-                 by congruence;
-               rewrite E1);
-          simpl; apply IHwc; assumption.
-      * (* WSumSqN *)
-        destruct (get_cell s (mkRef col row)) eqn:Hc;
-          destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-          simpl in Hnf; try congruence;
-          try (rewrite (IHr (mkRef col row) fuel' visited s Hle')
-                 by congruence;
-               rewrite E1);
-          simpl; apply IHwc; assumption.
-    + (* Walk_rows *)
-      intros k op lit dc dr lc hc row hr acc fuel' visited s Hle Hnf.
-      destruct fuel' as [|fuel']; [lia|].
-      assert (Hle' : fuel <= fuel') by lia.
-      simpl in Hnf. simpl.
-      destruct (PrimInt63.ltb hr row); [reflexivity|].
-      destruct (walk_cols fuel k op lit dc dr visited s lc hc row acc)
-        eqn:Esc;
-        try congruence;
-        rewrite (IHwc k op lit dc dr lc hc row acc fuel' visited s Hle')
-          by congruence;
-        rewrite Esc;
-        try reflexivity.
-      apply IHwr; assumption.
-    + (* Walk_list_cols *)
-      intros col hc row acc fuel' visited s Hle Hnf.
-      destruct fuel' as [|fuel']; [lia|].
-      assert (Hle' : fuel <= fuel') by lia.
-      simpl in Hnf. simpl.
-      destruct (PrimInt63.ltb hc col); [reflexivity|].
-      (* List_cell_contrib consults the evaluation result only for
-         non-empty cells; the rewrite is attempted but optional. *)
-      destruct (get_cell s (mkRef col row)) eqn:Hc;
-        destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-        simpl in Hnf; try congruence;
-        try (rewrite (IHr (mkRef col row) fuel' visited s Hle')
-               by congruence;
-             rewrite E1);
-        simpl; apply IHlc; assumption.
-    + (* Walk_list_rows *)
-      intros lc hc row hr acc fuel' visited s Hle Hnf.
-      destruct fuel' as [|fuel']; [lia|].
-      assert (Hle' : fuel <= fuel') by lia.
-      simpl in Hnf. simpl.
-      destruct (PrimInt63.ltb hr row); [reflexivity|].
-      destruct (walk_list_cols fuel visited s lc hc row acc) eqn:Esc;
-        try congruence;
-        rewrite (IHlc lc hc row acc fuel' visited s Hle') by congruence;
-        rewrite Esc;
-        try reflexivity.
-      apply IHlr; assumption.
-    + (* Lookup_scan *)
-      intros x dx dy col row hc hr step approx bs bv fuel' visited s
-        Hle Hnf.
-      destruct fuel' as [|fuel']; [lia|].
-      assert (Hle' : fuel <= fuel') by lia.
-      simpl in Hnf. simpl.
-      destruct (orb _ _); [reflexivity|].
-      destruct (eval_at_ref fuel visited s (mkRef col row)) eqn:E1;
-        simpl in Hnf; try congruence;
-        rewrite (IHr (mkRef col row) fuel' visited s Hle') by congruence;
-        rewrite E1;
-        simpl;
-        try (apply IHls; assumption).
-      (* EVal: approximate mode folds the best-so-far; exact mode's
-         equality test decides hit vs continue. *)
-      destruct approx.
-      * destruct (andb _ _); apply IHls; assumption.
-      * destruct (Z.eqb _ _); [reflexivity|].
-        apply IHls; assumption.
-Qed.
-
-Theorem eval_fuel_monotone :
-  forall fuel e fuel' visited s v,
-    fuel <= fuel' ->
-    eval_expr fuel visited s e = EVal v ->
-    eval_expr fuel' visited s e = EVal v.
-Proof.
-  intros fuel e fuel' visited s v Hle Hev.
-  rewrite (proj1 (fuel_monotone_all fuel) e fuel' visited s Hle)
-    by (rewrite Hev; congruence).
-  exact Hev.
-Qed.
-
-Theorem eval_fuel_monotone_err :
-  forall fuel e fuel' visited s,
-    fuel <= fuel' ->
-    eval_expr fuel visited s e = EErr ->
-    eval_expr fuel' visited s e = EErr.
-Proof.
-  intros fuel e fuel' visited s Hle Hev.
-  rewrite (proj1 (fuel_monotone_all fuel) e fuel' visited s Hle)
-    by (rewrite Hev; congruence).
-  exact Hev.
-Qed.
-
-Theorem eval_at_ref_fuel_monotone :
-  forall fuel r fuel' visited s v,
-    fuel <= fuel' ->
-    eval_at_ref fuel visited s r = EVal v ->
-    eval_at_ref fuel' visited s r = EVal v.
-Proof.
-  intros fuel r fuel' visited s v Hle Hev.
-  rewrite (proj1 (proj2 (fuel_monotone_all fuel)) r fuel' visited s Hle)
-    by (rewrite Hev; congruence).
-  exact Hev.
-Qed.
-
-Theorem walk_cols_fuel_monotone :
-  forall fuel k op lit dc dr col hc row acc fuel' visited s v,
-    fuel <= fuel' ->
-    walk_cols fuel k op lit dc dr visited s col hc row acc = EVal v ->
-    walk_cols fuel' k op lit dc dr visited s col hc row acc = EVal v.
-Proof.
-  intros fuel k op lit dc dr col hc row acc fuel' visited s v Hle Hev.
-  rewrite (proj1 (proj2 (proj2 (fuel_monotone_all fuel)))
-             k op lit dc dr col hc row acc fuel' visited s Hle)
-    by (rewrite Hev; congruence).
-  exact Hev.
-Qed.
-
-Theorem walk_rows_fuel_monotone :
-  forall fuel k op lit dc dr lc hc row hr acc fuel' visited s v,
-    fuel <= fuel' ->
-    walk_rows fuel k op lit dc dr visited s lc hc row hr acc = EVal v ->
-    walk_rows fuel' k op lit dc dr visited s lc hc row hr acc = EVal v.
-Proof.
-  intros fuel k op lit dc dr lc hc row hr acc fuel' visited s v Hle Hev.
-  rewrite (proj1 (proj2 (proj2 (proj2 (fuel_monotone_all fuel))))
-             k op lit dc dr lc hc row hr acc fuel' visited s Hle)
-    by (rewrite Hev; congruence).
-  exact Hev.
-Qed.
-
 (* --- Algebraic lifts from Z --------------------------------------- *)
 
 Theorem eval_add_lit : forall a b fuel visited s,
@@ -3043,6 +2869,12 @@ Lemma eval_expr_compositional_mul :
     eval_expr (S fuel) visited s (EMul a b) = EVal (Z.mul va vb).
 Proof. intros. simpl. rewrite H, H0. reflexivity. Qed.
 
+Lemma eval_div_unfold : forall fuel visited s a b,
+  eval_expr (S fuel) visited s (EDiv a b) =
+  combine_num div_zop div_fop
+    (eval_expr fuel visited s a) (eval_expr fuel visited s b).
+Proof. reflexivity. Qed.
+
 Lemma eval_expr_compositional_div :
   forall fuel visited s a b va vb,
     eval_expr fuel visited s a = EVal va ->
@@ -3051,105 +2883,9 @@ Lemma eval_expr_compositional_div :
     eval_expr (S fuel) visited s (EDiv a b) = EVal (Z.div va vb).
 Proof.
   intros fuel visited s a b va vb Ha Hb Hnz.
-  simpl. rewrite Ha, Hb. simpl. rewrite Hnz. reflexivity.
-Qed.
-
-(* --- Algebraic identities over compound trees -------------------- *)
-
-Lemma eval_add_assoc_tree :
-  forall fuel visited s a b c va vb vc,
-    eval_expr fuel visited s a = EVal va ->
-    eval_expr fuel visited s b = EVal vb ->
-    eval_expr fuel visited s c = EVal vc ->
-    eval_expr (S (S fuel)) visited s (EAdd (EAdd a b) c)
-    = eval_expr (S (S fuel)) visited s (EAdd a (EAdd b c)).
-Proof.
-  intros fuel visited s a b c va vb vc Ha Hb Hc.
-  assert (Hle : (fuel <= S fuel)%nat) by lia.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Ha) as Ha'.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Hc) as Hc'.
-  pose proof (eval_expr_compositional_add fuel visited s a b va vb Ha Hb) as Hab.
-  pose proof (eval_expr_compositional_add fuel visited s b c vb vc Hb Hc) as Hbc.
-  rewrite (eval_expr_compositional_add (S fuel) visited s (EAdd a b) c
-             (Z.add va vb) vc Hab Hc').
-  rewrite (eval_expr_compositional_add (S fuel) visited s a (EAdd b c)
-             va (Z.add vb vc) Ha' Hbc).
-  f_equal. lia.
-Qed.
-
-Lemma eval_mul_assoc_tree :
-  forall fuel visited s a b c va vb vc,
-    eval_expr fuel visited s a = EVal va ->
-    eval_expr fuel visited s b = EVal vb ->
-    eval_expr fuel visited s c = EVal vc ->
-    eval_expr (S (S fuel)) visited s (EMul (EMul a b) c)
-    = eval_expr (S (S fuel)) visited s (EMul a (EMul b c)).
-Proof.
-  intros fuel visited s a b c va vb vc Ha Hb Hc.
-  assert (Hle : (fuel <= S fuel)%nat) by lia.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Ha) as Ha'.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Hc) as Hc'.
-  pose proof (eval_expr_compositional_mul fuel visited s a b va vb Ha Hb) as Hab.
-  pose proof (eval_expr_compositional_mul fuel visited s b c vb vc Hb Hc) as Hbc.
-  rewrite (eval_expr_compositional_mul (S fuel) visited s (EMul a b) c
-             (Z.mul va vb) vc Hab Hc').
-  rewrite (eval_expr_compositional_mul (S fuel) visited s a (EMul b c)
-             va (Z.mul vb vc) Ha' Hbc).
-  f_equal. lia.
-Qed.
-
-Lemma eval_mul_distr_l_tree :
-  forall fuel visited s a b c va vb vc,
-    eval_expr fuel visited s a = EVal va ->
-    eval_expr fuel visited s b = EVal vb ->
-    eval_expr fuel visited s c = EVal vc ->
-    eval_expr (S (S fuel)) visited s (EMul a (EAdd b c))
-    = eval_expr (S (S (S fuel))) visited s
-        (EAdd (EMul a b) (EMul a c)).
-Proof.
-  intros fuel visited s a b c va vb vc Ha Hb Hc.
-  assert (Hle : (fuel <= S fuel)%nat) by lia.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Ha) as Ha1.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Hb) as Hb1.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Hc) as Hc1.
-  pose proof (eval_expr_compositional_add fuel visited s b c vb vc Hb Hc) as Hbc.
-  pose proof (eval_expr_compositional_mul (S fuel) visited s a (EAdd b c)
-                va (Z.add vb vc) Ha1 Hbc) as Hlhs.
-  pose proof (eval_expr_compositional_mul (S fuel) visited s a b
-                va vb Ha1 Hb1) as Hab.
-  pose proof (eval_expr_compositional_mul (S fuel) visited s a c
-                va vc Ha1 Hc1) as Hac.
-  pose proof (eval_expr_compositional_add (S (S fuel)) visited s
-                (EMul a b) (EMul a c) (Z.mul va vb) (Z.mul va vc)
-                Hab Hac) as Hrhs.
-  rewrite Hlhs, Hrhs. f_equal. lia.
-Qed.
-
-Lemma eval_mul_distr_r_tree :
-  forall fuel visited s a b c va vb vc,
-    eval_expr fuel visited s a = EVal va ->
-    eval_expr fuel visited s b = EVal vb ->
-    eval_expr fuel visited s c = EVal vc ->
-    eval_expr (S (S fuel)) visited s (EMul (EAdd a b) c)
-    = eval_expr (S (S (S fuel))) visited s
-        (EAdd (EMul a c) (EMul b c)).
-Proof.
-  intros fuel visited s a b c va vb vc Ha Hb Hc.
-  assert (Hle : (fuel <= S fuel)%nat) by lia.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Ha) as Ha1.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Hb) as Hb1.
-  pose proof (eval_fuel_monotone _ _ _ _ _ _ Hle Hc) as Hc1.
-  pose proof (eval_expr_compositional_add fuel visited s a b va vb Ha Hb) as Hab.
-  pose proof (eval_expr_compositional_mul (S fuel) visited s (EAdd a b) c
-                (Z.add va vb) vc Hab Hc1) as Hlhs.
-  pose proof (eval_expr_compositional_mul (S fuel) visited s a c
-                va vc Ha1 Hc1) as Hac.
-  pose proof (eval_expr_compositional_mul (S fuel) visited s b c
-                vb vc Hb1 Hc1) as Hbc.
-  pose proof (eval_expr_compositional_add (S (S fuel)) visited s
-                (EMul a c) (EMul b c) (Z.mul va vc) (Z.mul vb vc)
-                Hac Hbc) as Hrhs.
-  rewrite Hlhs, Hrhs. f_equal. lia.
+  rewrite eval_div_unfold, Ha, Hb.
+  cbv beta iota delta [combine_num combine_bin div_zop].
+  rewrite Hnz. reflexivity.
 Qed.
 
 (* --- IFERROR semantics ------------------------------------------- *)
@@ -3190,24 +2926,30 @@ Theorem eval_float_lit : forall fuel visited s f,
   eval_expr (S fuel) visited s (EFloat f) = EFVal f.
 Proof. reflexivity. Qed.
 
+(* The float-op literal laws carry the NaN guard: a non-NaN result
+   is the IEEE value, a NaN result is the explicit error. *)
 Theorem eval_fadd_lit : forall fuel visited s a b,
   eval_expr (S (S fuel)) visited s (EFAdd (EFloat a) (EFloat b))
-  = EFVal (PrimFloat.add a b).
+  = (if PrimFloat.is_nan (PrimFloat.add a b) then EErr
+     else EFVal (PrimFloat.add a b)).
 Proof. reflexivity. Qed.
 
 Theorem eval_fsub_lit : forall fuel visited s a b,
   eval_expr (S (S fuel)) visited s (EFSub (EFloat a) (EFloat b))
-  = EFVal (PrimFloat.sub a b).
+  = (if PrimFloat.is_nan (PrimFloat.sub a b) then EErr
+     else EFVal (PrimFloat.sub a b)).
 Proof. reflexivity. Qed.
 
 Theorem eval_fmul_lit : forall fuel visited s a b,
   eval_expr (S (S fuel)) visited s (EFMul (EFloat a) (EFloat b))
-  = EFVal (PrimFloat.mul a b).
+  = (if PrimFloat.is_nan (PrimFloat.mul a b) then EErr
+     else EFVal (PrimFloat.mul a b)).
 Proof. reflexivity. Qed.
 
 Theorem eval_fdiv_lit : forall fuel visited s a b,
   eval_expr (S (S fuel)) visited s (EFDiv (EFloat a) (EFloat b))
-  = EFVal (PrimFloat.div a b).
+  = (if PrimFloat.is_nan (PrimFloat.div a b) then EErr
+     else EFVal (PrimFloat.div a b)).
 Proof. reflexivity. Qed.
 
 (* A + 0 = a, smoke at a finite literal. *)
@@ -3225,12 +2967,27 @@ Theorem eval_float_mul_zero_smoke :
   = EFVal (PrimFloat.of_uint63 0%uint63).
 Proof. vm_compute. reflexivity. Qed.
 
-(* NaN propagation: NaN + anything is NaN under PrimFloat. *)
-Theorem eval_float_nan_propagates_smoke :
+(* NaN containment: a NaN-producing float operation is an explicit
+   error, not a value that silently corrupts downstream cells. *)
+Theorem eval_float_nan_is_err_smoke :
+  eval_expr 2 empty_visited new_sheet
+    (EFAdd (EFloat PrimFloat.nan)
+           (EFloat (PrimFloat.of_uint63 1%uint63))) = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+(* 0.0 / 0.0 is the canonical NaN producer. *)
+Theorem eval_float_zero_div_zero_err :
+  eval_expr 2 empty_visited new_sheet
+    (EFDiv (EFloat (PrimFloat.of_uint63 0%uint63))
+           (EFloat (PrimFloat.of_uint63 0%uint63))) = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+(* Nonzero / 0.0 saturates to infinity and stays a value. *)
+Theorem eval_float_div_zero_inf :
   match eval_expr 2 empty_visited new_sheet
-        (EFAdd (EFloat PrimFloat.nan)
-               (EFloat (PrimFloat.of_uint63 1%uint63))) with
-  | EFVal f => PrimFloat.is_nan f = true
+        (EFDiv (EFloat (PrimFloat.of_uint63 1%uint63))
+               (EFloat (PrimFloat.of_uint63 0%uint63))) with
+  | EFVal f => PrimFloat.is_infinity f = true
   | _ => False
   end.
 Proof. vm_compute. reflexivity. Qed.
@@ -3339,17 +3096,37 @@ Theorem eval_de_morgan : forall fuel visited s a b,
       (EBOr (EBNot (EBool a)) (EBNot (EBool b))).
 Proof. intros. simpl. rewrite Bool.negb_andb. reflexivity. Qed.
 
+(* One step of [eval_expr] on [EIf].  The two theorems below rewrite
+   with it: proved by [reflexivity] on their own, each makes the
+   kernel compare both sides unfolded into the whole match on the
+   branch expression. *)
+Lemma eval_if_unfold : forall fuel visited s c t e,
+  eval_expr (S fuel) visited s (EIf c t e) =
+  match eval_expr fuel visited s c with
+  | EVal 0%Z => eval_expr fuel visited s e
+  | EVal _   => eval_expr fuel visited s t
+  | EFVal f  =>
+    if float_nonzero f then eval_expr fuel visited s t
+    else eval_expr fuel visited s e
+  | EValS _  => eval_expr fuel visited s t
+  | EValB true  => eval_expr fuel visited s t
+  | EValB false => eval_expr fuel visited s e
+  | EErr     => EErr
+  | EFuel    => EFuel
+  end.
+Proof. reflexivity. Qed.
+
 (* If_true_then *)
 Theorem eval_if_true_then : forall fuel visited s t e,
   eval_expr (S (S fuel)) visited s (EIf (EBool true) t e)
   = eval_expr (S fuel) visited s t.
-Proof. reflexivity. Qed.
+Proof. intros. rewrite eval_if_unfold. reflexivity. Qed.
 
 (* If_false_else *)
 Theorem eval_if_false_else : forall fuel visited s t e,
   eval_expr (S (S fuel)) visited s (EIf (EBool false) t e)
   = eval_expr (S fuel) visited s e.
-Proof. reflexivity. Qed.
+Proof. intros. rewrite eval_if_unfold. reflexivity. Qed.
 
 (* --- MIN / MAX theorems -------------------------------------------- *)
 
@@ -3453,6 +3230,143 @@ Theorem eval_datedif_reversed_err :
   let s := set_cell new_sheet r
              (CForm (EDatedif (EInt 100%Z) (EInt 0%Z) (EInt 0%Z))) in
   eval_cell DEFAULT_FUEL s r = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+(* Coercions through the evaluator. *)
+Theorem eval_to_int_of_string :
+  eval_expr 2 empty_visited new_sheet (EToInt (EStr "42"%pstring))
+  = EVal 42%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_int_of_bool :
+  eval_expr 2 empty_visited new_sheet (EToInt (EBool true)) = EVal 1%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_int_bad_string_err :
+  eval_expr 2 empty_visited new_sheet (EToInt (EStr "4x"%pstring)) = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_str_of_int :
+  eval_expr 2 empty_visited new_sheet (EToStr (EInt (-7)%Z))
+  = EValS "-7"%pstring.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_str_of_bool :
+  eval_expr 2 empty_visited new_sheet (EToStr (EBool false))
+  = EValS "FALSE"%pstring.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_bool_of_int :
+  eval_expr 2 empty_visited new_sheet (EToBool (EInt 5%Z)) = EValB true.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_bool_of_string_ci :
+  eval_expr 2 empty_visited new_sheet (EToBool (EStr "true"%pstring))
+  = EValB true.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_bool_bad_string_err :
+  eval_expr 2 empty_visited new_sheet (EToBool (EStr "maybe"%pstring))
+  = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_date_of_string :
+  eval_expr 2 empty_visited new_sheet
+    (EToDate (EStr "2026-06-04"%pstring)) = EVal 20608%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_to_date_bad_string_err :
+  eval_expr 2 empty_visited new_sheet
+    (EToDate (EStr "soon"%pstring)) = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+(* TO_FLOAT of an integer is the exact IEEE conversion. *)
+Theorem eval_to_float_of_int :
+  eval_expr 2 empty_visited new_sheet (EToFloat (EInt 9%Z))
+  = EFVal (PrimFloat.of_uint63 9%uint63).
+Proof. vm_compute. reflexivity. Qed.
+
+(* --- Mixed integer / float arithmetic ------------------------------ *)
+
+Definition fl (n : int) : PrimFloat.float := PrimFloat.of_uint63 n.
+
+(* 1.5 + 2 = 3.5: an integer operand meeting a float promotes. *)
+Theorem eval_add_promotes_float :
+  eval_expr 2 empty_visited new_sheet
+    (EAdd (EFloat (PrimFloat.div (fl 3) (fl 2))) (EInt 2%Z))
+  = EFVal (PrimFloat.div (fl 7) (fl 2)).
+Proof. vm_compute. reflexivity. Qed.
+
+(* 5 / 2.0 = 2.5, while 5 / 2 stays integer division. *)
+Theorem eval_div_mixed_is_float :
+  eval_expr 2 empty_visited new_sheet (EDiv (EInt 5%Z) (EFloat (fl 2)))
+  = EFVal (PrimFloat.div (fl 5) (fl 2)).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_div_int_stays_int :
+  eval_expr 2 empty_visited new_sheet (EDiv (EInt 5%Z) (EInt 2%Z))
+  = EVal 2%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+(* Division by a float zero is an error, as it is for integers. *)
+Theorem eval_div_by_float_zero_err :
+  eval_expr 2 empty_visited new_sheet (EDiv (EFloat (fl 1)) (EFloat zero_float))
+  = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_lt_mixed :
+  eval_expr 2 empty_visited new_sheet
+    (ELt (EInt 1%Z) (EFloat (PrimFloat.div (fl 3) (fl 2))))
+  = EVal 1%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+(* A float condition is false exactly at zero. *)
+Theorem eval_if_float_zero_takes_else :
+  eval_expr 2 empty_visited new_sheet
+    (EIf (EFloat zero_float) (EInt 1%Z) (EInt 2%Z))
+  = EVal 2%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+(* --- NOT / AND / OR over truth values ------------------------------ *)
+
+Theorem eval_not_true :
+  eval_expr 2 empty_visited new_sheet (ENot (EBool true)) = EVal 0%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_and_bools :
+  eval_expr 2 empty_visited new_sheet (EAnd (EBool true) (EBool false))
+  = EVal 0%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_or_bool_int :
+  eval_expr 2 empty_visited new_sheet (EOr (EBool false) (EInt 3%Z))
+  = EVal 1%Z.
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem eval_not_text_err :
+  eval_expr 2 empty_visited new_sheet (ENot (EStr "x"%pstring)) = EErr.
+Proof. vm_compute. reflexivity. Qed.
+
+(* --- Negative powers ------------------------------------------------ *)
+
+(* 2^-100000 underflows to +0 through the capped exponent. *)
+Theorem eval_pow_large_negative_exponent :
+  eval_expr 2 empty_visited new_sheet
+    (EPow (EInt 2%Z) (EInt (-100000)%Z))
+  = EFVal zero_float.
+Proof. vm_compute. reflexivity. Qed.
+
+(* The cap keeps the exponent's parity: (-1)^-100001 = -1. *)
+Theorem eval_pow_negative_parity :
+  eval_expr 2 empty_visited new_sheet
+    (EPow (EInt (-1)%Z) (EInt (-100001)%Z))
+  = EFVal (PrimFloat.opp (fl 1)).
+Proof. vm_compute. reflexivity. Qed.
+
+(* --- #REF! ---------------------------------------------------------- *)
+
+Theorem eval_ref_invalid_is_err :
+  eval_expr 2 empty_visited new_sheet (ERef ref_invalid) = EErr.
 Proof. vm_compute. reflexivity. Qed.
 
 End Rocqsheet.

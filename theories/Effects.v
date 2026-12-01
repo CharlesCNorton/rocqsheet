@@ -63,8 +63,10 @@ Theorem rand_in_range :
     0 <= const_rand v Z ERandEv < n.
 Proof. intros. cbn. assumption. Qed.
 
-(* The constant interpreter is deterministic on every event. *)
-Theorem const_clock_deterministic :
-  forall td nv (e : clockE Z),
-    const_clock td nv Z e = const_clock td nv Z e.
+(* The constant interpreter answers TODAY and NOW with its two
+   values. *)
+Theorem const_clock_today : forall td nv, const_clock td nv Z ETodayEv = td.
+Proof. reflexivity. Qed.
+
+Theorem const_clock_now : forall td nv, const_clock td nv Z ENowEv = nv.
 Proof. reflexivity. Qed.

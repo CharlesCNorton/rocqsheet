@@ -54,76 +54,62 @@ target_include_directories(imgui PUBLIC
   ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui PUBLIC PkgConfig::GLFW OpenGL::GL)
 
-# --- Rocqsheet binary --------------------------------------------------------
+# --- Kernel library ---------------------------------------------------------
 
-add_executable(rocqsheet
-  main.cpp
+# The include paths every Rocqsheet source compiles with.  The
+# generated rocqsheet.h pulls in imgui_helpers.h, and through it the
+# imgui and GLFW headers.  The imgui directories are named here rather
+# than taken from the imgui target, so that no compile waits for that
+# library to be built.
+add_library(rocqsheet_headers INTERFACE)
+target_include_directories(rocqsheet_headers INTERFACE
+  ${GEN_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CRANE_THEORIES_CPP}
+  ${imgui_SOURCE_DIR}
+  ${imgui_SOURCE_DIR}/backends)
+target_link_libraries(rocqsheet_headers INTERFACE PkgConfig::GLFW OpenGL::GL)
+
+# The extracted kernel and the C++ helpers, compiled once and linked
+# into the binary and every test.
+add_library(rocqsheet_core STATIC
   eval_iter.cpp
   chart_helpers.cpp
   pdf_helpers.cpp
   tab_bar_helpers.cpp
   recent_helpers.cpp
   ${GEN_DIR}/rocqsheet.cpp)
-target_include_directories(rocqsheet PRIVATE
-  ${GEN_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CRANE_THEORIES_CPP})
-target_link_libraries(rocqsheet PRIVATE imgui)
-target_compile_options(rocqsheet PRIVATE
+target_link_libraries(rocqsheet_core PUBLIC rocqsheet_headers)
+target_compile_options(rocqsheet_core PRIVATE
   -Wall -Wextra)
+
+# An executable whose own source compiles as an object library.  The
+# Makefile generator compiles a target's sources only after the
+# targets it links are built, so the object library, which links only
+# the headers, compiles alongside rocqsheet_core and imgui, and only
+# the executable's link waits for them.
+function(rocqsheet_executable name source)
+  add_library(${name}_obj OBJECT ${source})
+  target_link_libraries(${name}_obj PRIVATE rocqsheet_headers)
+  target_compile_options(${name}_obj PRIVATE
+    -Wall -Wextra)
+  add_executable(${name} $<TARGET_OBJECTS:${name}_obj>)
+  target_link_libraries(${name} PRIVATE rocqsheet_core imgui)
+endfunction()
+
+# --- Rocqsheet binary --------------------------------------------------------
+
+rocqsheet_executable(rocqsheet main.cpp)
 
 # --- Tests ------------------------------------------------------------------
 
 enable_testing()
 
-# Tests link against imgui to inherit its include path: the
-# generated rocqsheet.h pulls in imgui_helpers.h transitively.
-add_executable(formula_test
-  formula_test.cpp
-  chart_helpers.cpp
-  pdf_helpers.cpp
-  tab_bar_helpers.cpp
-  recent_helpers.cpp
-  ${GEN_DIR}/rocqsheet.cpp)
-target_include_directories(formula_test PRIVATE
-  ${GEN_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CRANE_THEORIES_CPP})
-target_link_libraries(formula_test PRIVATE imgui)
-target_compile_options(formula_test PRIVATE
-  -Wall -Wextra)
+rocqsheet_executable(formula_test formula_test.cpp)
 add_test(NAME formula_test COMMAND formula_test)
 
-add_executable(kernel_test
-  ${REPO_ROOT}/tests/kernel_test.cpp
-  eval_iter.cpp
-  chart_helpers.cpp
-  pdf_helpers.cpp
-  tab_bar_helpers.cpp
-  recent_helpers.cpp
-  ${GEN_DIR}/rocqsheet.cpp)
-target_include_directories(kernel_test PRIVATE
-  ${GEN_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CRANE_THEORIES_CPP})
-target_link_libraries(kernel_test PRIVATE imgui)
-target_compile_options(kernel_test PRIVATE
-  -Wall -Wextra)
+rocqsheet_executable(kernel_test ${REPO_ROOT}/tests/kernel_test.cpp)
 add_test(NAME kernel_test COMMAND kernel_test)
 
-add_executable(torture_test
-  ${REPO_ROOT}/tests/torture_test.cpp
-  eval_iter.cpp
-  chart_helpers.cpp
-  pdf_helpers.cpp
-  tab_bar_helpers.cpp
-  recent_helpers.cpp
-  ${GEN_DIR}/rocqsheet.cpp)
-target_include_directories(torture_test PRIVATE
-  ${GEN_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CRANE_THEORIES_CPP})
-target_link_libraries(torture_test PRIVATE imgui)
-target_compile_options(torture_test PRIVATE
-  -Wall -Wextra)
+rocqsheet_executable(torture_test ${REPO_ROOT}/tests/torture_test.cpp)
 add_test(NAME torture_test COMMAND torture_test)

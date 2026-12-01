@@ -8,6 +8,7 @@ From Stdlib.Numbers.Cyclic.Int63 Require Import Uint63.
 From Corelib Require Import PrimInt63 Uint63Axioms.
 From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Rocqsheet Require Import Rocqsheet.
+From Rocqsheet Require Import FuelMonotone.
 Import ListNotations.
 Import Rocqsheet.
 

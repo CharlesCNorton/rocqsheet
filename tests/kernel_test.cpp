@@ -172,8 +172,9 @@ int main() {
       auto e = S::Expr::eadd(
           S::Expr::eref(S::CellRef{prev_c, prev_r}),
           S::Expr::eint(1));
-      big = S::set_cell(big, S::CellRef{c, r},
-                        S::Cell::cform(std::move(e)));
+      // Set in place: [set_cell] copies the whole sheet on every call.
+      big = std::move(big).set(S::cell_index(S::CellRef{c, r}),
+                               S::Cell::cform(std::move(e)));
       prev_c = c; prev_r = r;
       last_c = c; last_r = r;
       total = i + 1;
@@ -183,22 +184,34 @@ int main() {
   }
 
   // Empirical correspondence between the Rocq-extracted eval_cell
-  // (recursive, fuel-bounded; the spec) and formula::eval_iter
-  // (iterative, hand-coded; the implementation).  For every input
-  // where the recursive version terminates within fuel, the
-  // iterative version must produce the same answer.
+  // (recursive, fuel-bounded; the spec) and formula::eval_iter_ext
+  // (iterative, hand-coded; the implementation).  Where the spec
+  // terminates within fuel, an integer from the implementation must
+  // equal the spec's integer, and an error must be the spec's error;
+  // [in_fragment] cases must not be reported as unsupported.
   {
-    auto agree = [&](const char* tag, const S::Sheet& sh, const S::CellRef& r) {
-      auto spec = to_opt(S::eval_cell(S::DEFAULT_FUEL, sh, r));
-      auto impl = formula::eval_iter(sh, r);
-      if (spec.has_value()) {
-        if (!impl.has_value() || *impl != *spec) {
-          std::printf("FAIL correspondence/%s: spec=%lld impl=%s\n", tag,
-                      (long long)*spec,
-                      impl ? std::to_string(*impl).c_str() : "None");
-          ++failures;
-        }
+    auto agree_mode = [&](const char* tag, const S::Sheet& sh,
+                          const S::CellRef& r, bool in_fragment) {
+      using K = formula::IterResult::Kind;
+      auto spec = S::eval_cell(S::DEFAULT_FUEL, sh, r);
+      auto impl = formula::eval_iter_ext(sh, r);
+      bool ok = true;
+      if (std::holds_alternative<S::EvalResult::EFuel>(spec.v())) {
+        ok = true;
+      } else if (impl.kind == K::Int) {
+        ok = to_opt(spec) == std::optional<int64_t>(impl.value);
+      } else if (impl.kind == K::Err) {
+        ok = std::holds_alternative<S::EvalResult::EErr>(spec.v());
+      } else {
+        ok = !in_fragment;
       }
+      if (!ok) {
+        std::printf("FAIL correspondence/%s\n", tag);
+        ++failures;
+      }
+    };
+    auto agree = [&](const char* tag, const S::Sheet& sh, const S::CellRef& r) {
+      agree_mode(tag, sh, r, true);
     };
 
     // Empty / literal / formula in all three positions.
@@ -284,6 +297,63 @@ int main() {
         S::Expr::eint(-7)));
     put_op(S::Expr::emod(S::Expr::eint(17), S::Expr::eint(5)));
     put_op(S::Expr::epow(S::Expr::eint(2), S::Expr::eint(10)));
+    // An error under IFERROR inside an operand reaches the fallback.
+    put_op(S::Expr::eiferr(
+        S::Expr::eadd(S::Expr::eint(1),
+                      S::Expr::ediv(S::Expr::eint(1), S::Expr::eint(0))),
+        S::Expr::eint(99)));
+    // Inverted SUM is 0 and AVG floors, as in the kernel.
+    put_op(S::Expr::esum(S::CellRef{2, 0}, S::CellRef{0, 0}));
+    {
+      auto neg = S::set_cell(sh4, S::CellRef{4, 0}, S::Cell::clit(-7));
+      neg = S::set_cell(neg, S::CellRef{5, 0},
+                        S::Cell::cform(S::Expr::eavg(S::CellRef{3, 0},
+                                                     S::CellRef{4, 0})));
+      agree("avg-floor", neg, S::CellRef{5, 0});
+      check("avg-floor value", formula::eval_iter(neg, S::CellRef{5, 0}), -4);
+    }
+    // Huge exponents saturate in both, without iterating the exponent.
+    put_op(S::Expr::epow(S::Expr::eint(2), S::Expr::eint(4294967297LL)));
+    put_op(S::Expr::epow(S::Expr::eint(-3), S::Expr::eint(41)));
+    put_op(S::Expr::epow(S::Expr::eint(-2), S::Expr::eint(63)));
+    // A reference off the grid is an error.
+    put_op(S::Expr::eref(S::CellRef{S::NUM_COLS, S::NUM_ROWS}));
+    // COUNT is outside the fragment: deferred, not an error.
+    agree_mode("count-deferred",
+               S::set_cell(sh4, S::CellRef{3, 0}, S::Cell::cform(
+                   S::Expr::eiferr(S::Expr::ecountn(S::CellRef{0, 0},
+                                                    S::CellRef{2, 0}),
+                                   S::Expr::eint(7)))),
+               S::CellRef{3, 0}, false);
+    {
+      auto local = S::set_cell(sh4, S::CellRef{3, 0}, S::Cell::cform(
+          S::Expr::eiferr(S::Expr::ecountn(S::CellRef{0, 0}, S::CellRef{2, 0}),
+                          S::Expr::eint(7))));
+      if (formula::eval_iter_ext(local, S::CellRef{3, 0}).kind !=
+          formula::IterResult::Kind::Unsupported) {
+        std::printf("FAIL IFERROR(COUNT) must defer to the spec\n");
+        ++failures;
+      }
+      check("IFERROR(COUNT) spec", S::eval_cell(S::DEFAULT_FUEL, local,
+                                                S::CellRef{3, 0}), 3);
+    }
+  }
+
+  // The saturating ^ of the extraction: no recursion on the exponent,
+  // and the sign follows the exact power.
+  {
+    auto pw = [&](int64_t base, int64_t exp) {
+      auto local = S::set_cell(S::new_sheet, S::CellRef{0, 0}, S::Cell::cform(
+          S::Expr::epow(S::Expr::eint(base), S::Expr::eint(exp))));
+      return S::eval_cell(S::DEFAULT_FUEL, local, S::CellRef{0, 0});
+    };
+    check("2^4294967296", pw(2, 4294967296LL), INT64_MAX);
+    check("2^4294967297", pw(2, 4294967297LL), INT64_MAX);
+    check("2^62", pw(2, 62), 4611686018427387904LL);
+    check("-2^63", pw(-2, 63), INT64_MIN);
+    check("-3^41", pw(-3, 41), INT64_MIN);
+    check("-1^huge", pw(-1, 9223372036854775807LL), -1);
+    check("0^huge", pw(0, 9223372036854775807LL), 0);
   }
 
   if (failures == 0) std::printf("OK (all kernel cases pass)\n");

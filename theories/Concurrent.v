@@ -279,13 +279,36 @@ Proof.
   - apply Z.leb_le. apply Hdom; assumption.
 Qed.
 
+(* Dropping ops stamped after [t] changes nothing for [r] when every op
+   on [r] is stamped at or before [t]. *)
+Lemma apply_op_at_filter_dominated : forall log r t best_ts best_val,
+  (forall op, In op log -> op_ref op = r -> Z.le (op_ts op) t) ->
+  apply_op_at (filter (fun op => Z.leb (op_ts op) t) log) r best_ts best_val
+  = apply_op_at log r best_ts best_val.
+Proof.
+  induction log as [|[[t' r'] v] rest IH]; intros r t best_ts best_val Hdom.
+  - reflexivity.
+  - assert (Hrest : forall op, In op rest -> op_ref op = r ->
+                               Z.le (op_ts op) t).
+    { intros op Hin Hr. apply Hdom; [right; exact Hin | exact Hr]. }
+    simpl. destruct (Z.leb t' t) eqn:Hle.
+    + simpl. destruct (cellref_eqb r r' && Z.ltb best_ts t');
+        apply IH; exact Hrest.
+    + destruct (cellref_eqb r r') eqn:Hrr.
+      * apply cellref_eqb_sound in Hrr. subst r'.
+        specialize (Hdom (t', r, v) (or_introl eq_refl) eq_refl).
+        simpl in Hdom. apply Z.leb_nle in Hle. contradiction.
+      * simpl. apply IH. exact Hrest.
+Qed.
+
+(* When [t] is at or after every op on [r], the history at [t] is the
+   cell's delivered value. *)
 Theorem hist_at_dominating_t_eq_deliver : forall log r t,
   (forall op, In op log -> op_ref op = r -> Z.le (op_ts op) t) ->
-  (* The snapshot at [t] has the same r-affecting ops as the full log. *)
-  (forall ts v, In (ts, r, v) log -> Z.le ts t) ->
-  hist log r t = deliver (filter (fun op => Z.leb (op_ts op) t) log) r.
+  hist log r t = deliver log r.
 Proof.
-  intros log r t _ _. reflexivity.
+  intros log r t Hdom. unfold hist, deliver, snapshot_at.
+  apply apply_op_at_filter_dominated. exact Hdom.
 Qed.
 
 (* Monotonicity: extending [t] forward never drops ops from the

@@ -1,6 +1,14 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
+(* A small-step machine for the integer fragment of [eval_expr], with
+   an explicit continuation stack, run as an itree.  A step returns
+   [PCApply None] for an error, which unwinds the stack frame by frame
+   to the nearest IFERROR; a construct outside the integer fragment
+   (a float, string or boolean value, or a function the machine does
+   not carry) ends the run with [None] at once, since the kernel's
+   value there is not an integer. *)
+
 From Stdlib Require Import List BinInt.
-From Corelib Require Import PrimInt63.
+From Corelib Require Import PrimInt63 PrimFloat.
 From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Crane Require Import Monads.ITreeReified.
 From Rocqsheet Require Import Rocqsheet.
@@ -54,7 +62,9 @@ Definition trans (st : State) : State + option Z :=
   | PCEval visited (EInt n) =>
       inl (mkSt (st_sheet st) (PCApply (Some n)) (st_stack st))
   | PCEval visited (ERef r) =>
-      if is_visited visited r then
+      if negb (valid_ref r) then
+        inl (mkSt (st_sheet st) (PCApply None) (st_stack st))
+      else if is_visited visited r then
         inl (mkSt (st_sheet st) (PCApply None) (st_stack st))
       else
         match get_cell (st_sheet st) r with
@@ -187,6 +197,16 @@ Definition trans (st : State) : State + option Z :=
   | PCEval _ (EEdateF _ _) => inr None
   | PCEval _ (EEomonthF _ _) => inr None
   | PCEval _ (EDatedif _ _ _) => inr None
+  (* Wall clock, randomness, and coercions bail out the same way. *)
+  | PCEval _ ETodayF => inr None
+  | PCEval _ ENowF => inr None
+  | PCEval _ ERand => inr None
+  | PCEval _ (ERandK _ _ _) => inr None
+  | PCEval _ (EToInt _) => inr None
+  | PCEval _ (EToFloat _) => inr None
+  | PCEval _ (EToStr _) => inr None
+  | PCEval _ (EToBool _) => inr None
+  | PCEval _ (EToDate _) => inr None
   | PCSumStep visited lc hc col row hr acc =>
       if PrimInt63.ltb hr row then
         inl (mkSt (st_sheet st) (PCApply (Some acc)) (st_stack st))
@@ -201,9 +221,10 @@ Definition trans (st : State) : State + option Z :=
                   (KSumNext visited lc hc col row hr acc :: st_stack st))
   | PCApply None =>
       match st_stack st with
+      | [] => inr None
       | KIfErr vp fb :: k' =>
           inl (mkSt (st_sheet st) (PCEval vp fb) k')
-      | _ => inr None
+      | _ :: k' => inl (mkSt (st_sheet st) (PCApply None) k')
       end
   | PCApply (Some v) =>
       match st_stack st with
@@ -255,8 +276,11 @@ Definition trans (st : State) : State + option Z :=
       | KPowR vp b :: k' =>
           inl (mkSt (st_sheet st) (PCEval vp b) (KPowL v :: k'))
       | KPowL vL :: k' =>
+          (* A negative exponent is an error for base 0 and the float
+             reciprocal otherwise. *)
           if Z.ltb v 0%Z then
-            inl (mkSt (st_sheet st) (PCApply None) k')
+            (if Z.eqb vL 0%Z then inl (mkSt (st_sheet st) (PCApply None) k')
+             else inr None)
           else inl (mkSt (st_sheet st) (PCApply (Some (Z.pow vL v))) k')
       | KNot :: k' =>
           inl (mkSt (st_sheet st)
@@ -504,3 +528,45 @@ Theorem co_eval_correspondence_cycle_smoke :
   run_n 50 (eval_cell_co s r) = Some None
   /\ eval_cell DEFAULT_FUEL s r = EErr.
 Proof. vm_compute. split; reflexivity. Qed.
+
+(* An error inside an operand reaches an enclosing IFERROR. *)
+Theorem co_iferror_nested_error :
+  let r := mkRef 0 0 in
+  let s := set_cell new_sheet r
+    (CForm (EIfErr (EAdd (EInt 1%Z) (EDiv (EInt 1%Z) (EInt 0%Z)))
+                   (EInt 99%Z))) in
+  run_n 100 (eval_cell_co s r) = Some (Some 99%Z)
+  /\ eval_cell DEFAULT_FUEL s r = EVal 99%Z.
+Proof. vm_compute. split; reflexivity. Qed.
+
+(* So does an error in a summed cell. *)
+Theorem co_iferror_sum_error :
+  let r := mkRef 0 5 in
+  let s := set_cell new_sheet (mkRef 1 0) (CForm (EDiv (EInt 1%Z) (EInt 0%Z))) in
+  let s := set_cell s r
+    (CForm (EIfErr (ESum (mkRef 0 0) (mkRef 2 0)) (EInt 7%Z))) in
+  run_n 200 (eval_cell_co s r) = Some (Some 7%Z)
+  /\ eval_cell DEFAULT_FUEL s r = EVal 7%Z.
+Proof. vm_compute. split; reflexivity. Qed.
+
+(* A reference off the grid is an error, as in the kernel. *)
+Theorem co_ref_invalid :
+  let r := mkRef 0 0 in
+  let s := set_cell new_sheet r (CForm (EIfErr (ERef ref_invalid) (EInt 3%Z))) in
+  run_n 50 (eval_cell_co s r) = Some (Some 3%Z)
+  /\ eval_cell DEFAULT_FUEL s r = EVal 3%Z.
+Proof. vm_compute. split; reflexivity. Qed.
+
+(* A negative power of 0 is an error the fallback catches; of any other
+   base it is a float, which ends the run. *)
+Theorem co_pow_negative_cases :
+  let r := mkRef 0 0 in
+  let s0 := set_cell new_sheet r
+    (CForm (EIfErr (EPow (EInt 0%Z) (EInt (-1)%Z)) (EInt 5%Z))) in
+  let s2 := set_cell new_sheet r
+    (CForm (EIfErr (EPow (EInt 2%Z) (EInt (-1)%Z)) (EInt 5%Z))) in
+  run_n 50 (eval_cell_co s0 r) = Some (Some 5%Z)
+  /\ eval_cell DEFAULT_FUEL s0 r = EVal 5%Z
+  /\ run_n 50 (eval_cell_co s2 r) = Some None
+  /\ eval_cell DEFAULT_FUEL s2 r = EFVal 0.5%float.
+Proof. vm_compute. repeat split; reflexivity. Qed.

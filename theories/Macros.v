@@ -25,11 +25,13 @@ Fixpoint apply_macro (m : Macro) (s : Sheet) : Sheet :=
 
 (* --- Theorems ---------------------------------------------------- *)
 
-(* Determinism: running the same macro on the same state yields the
-   same result.  Trivial since [apply_macro] is a total function. *)
-Theorem macro_deterministic :
-  forall m s, apply_macro m s = apply_macro m s.
-Proof. reflexivity. Qed.
+(* Running two macros in turn is running their concatenation. *)
+Theorem macro_app :
+  forall m1 m2 s, apply_macro (m1 ++ m2) s = apply_macro m2 (apply_macro m1 s).
+Proof.
+  induction m1 as [|[r c] rest IH]; intros m2 s; simpl; [reflexivity|].
+  apply IH.
+Qed.
 
 (* Soundness: an empty macro is a no-op. *)
 Theorem macro_empty_noop :
