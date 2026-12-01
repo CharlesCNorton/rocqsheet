@@ -2,9 +2,9 @@
 //
 // Binary entry point: GLFW + ImGui setup and teardown around the
 // Rocq-extracted per-frame procedure.  Also exposes a [--headless]
-// mode with [--eval], [--print-csv], and [--exec] query paths that
-// bypass GLFW entirely so CI and integration tests can run without a
-// display server.
+// mode with [--eval] and [--print-csv] query paths that bypass GLFW
+// entirely so CI and integration tests can run without a display
+// server.
 
 #include "rocqsheet.h"
 #include "imgui_helpers.h"
@@ -210,8 +210,7 @@ int eval_one(const loop_state& ls, const Rocqsheet::CellRef& r) {
 }
 
 int run_headless(const std::string& load_path, bool load_explicit,
-                 const std::string& eval_ref, bool print_csv_flag,
-                 const std::string& exec_macro) {
+                 const std::string& eval_ref, bool print_csv_flag) {
   // Headless queries read the file alone: with no file the workbook is
   // empty, not the GUI's demo.
   std::string content;
@@ -239,12 +238,6 @@ int run_headless(const std::string& load_path, bool load_explicit,
     print_csv(ls);
     return 0;
   }
-  if (!exec_macro.empty()) {
-    std::fprintf(stderr,
-                 "headless: --exec requires the macro engine, "
-                 "which is not built yet\n");
-    return 3;
-  }
   // Plain --headless --load <path>: just verify the load.
   std::cout << "loaded ok\n";
   return 0;
@@ -262,11 +255,8 @@ int main(int argc, char** argv) {
   //                      its value, "#ERR" on an error.
   // --print-csv        : (headless) emit the active sheet as RFC 4180
   //                      CSV on stdout.
-  // --exec <macro>     : (headless) execute a workbook macro by name;
-  //                      requires the macro engine (TODO #96).
   std::string load_path;
   std::string eval_ref;
-  std::string exec_macro;
   bool load_explicit = false;
   bool headless = false;
   bool print_csv_flag = false;
@@ -282,16 +272,12 @@ int main(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--print-csv") == 0) {
       print_csv_flag = true;
       headless = true;  // --print-csv implies headless
-    } else if (std::strcmp(argv[i], "--exec") == 0 && i + 1 < argc) {
-      exec_macro = argv[++i];
-      headless = true;  // --exec implies headless
     }
   }
   if (!load_explicit) load_path = "rocqsheet.txt";
 
   if (headless) {
-    return run_headless(load_path, load_explicit, eval_ref, print_csv_flag,
-                        exec_macro);
+    return run_headless(load_path, load_explicit, eval_ref, print_csv_flag);
   }
 
   // Refuse to start a second GUI on the same document: the second

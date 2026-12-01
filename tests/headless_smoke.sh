@@ -124,17 +124,5 @@ else
   fails=$((fails + 1))
 fi
 
-# --exec on a non-existent macro must report the pending engine and exit 3.
-set +e
-"$BIN" --headless --load "$FIX" --exec foo >/dev/null 2>&1
-exec_rc=$?
-set -e
-if [ "$exec_rc" -eq 3 ]; then
-  ok=$((ok + 1))
-else
-  echo "FAIL --exec: expected exit 3, got $exec_rc" >&2
-  fails=$((fails + 1))
-fi
-
 echo "headless_smoke: $ok passed, $fails failed"
 [ "$fails" -eq 0 ]
