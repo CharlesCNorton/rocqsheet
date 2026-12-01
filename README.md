@@ -93,7 +93,8 @@ OpenGL ships with the OS as a framework; nothing extra to install.
 * Functions include `IF`, `IFERROR`, `NOT`, `AND`, `OR`, `SUM`, `AVG`,
   `MIN`, `MAX`, `COUNT`, `COUNTA`, `RANGE_SIZE`, `SUMIF`, `COUNTIF`,
   `AVERAGEIF`, `VAR`, `VARP`, `STDEV`, `STDEVP`, `MEDIAN`, `MODE`,
-  `RANK`, `PERCENTILE`, `NPV`, `VLOOKUP`, `HLOOKUP`, `MATCH`, `INDEX`,
+  `RANK`, `PERCENTILE`, `NPV`, `PV`, `FV`, `PMT`, `IRR`, `VLOOKUP`,
+  `HLOOKUP`, `MATCH`, `INDEX`,
   `CONCAT`, `LEN`, `SUBSTR`, `UPPER`, `LOWER`, `TRIM`, `FIND`,
   `REPLACE`, `DATE`, `WEEKDAY`, `EDATE`, `EOMONTH`, `DATEDIF`, `TODAY`,
   `NOW`, `RAND`, `RANDBETWEEN` and the `TO_INT` / `TO_FLOAT` /

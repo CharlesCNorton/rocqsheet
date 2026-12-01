@@ -141,6 +141,11 @@ Inductive token : Type :=
   | TToStr
   | TToBool
   | TToDate
+  (* Financial functions. *)
+  | TPv
+  | TFv
+  | TPmt
+  | TIrr
   (* #REF!, a reference that a row or column deletion removed. *)
   | TRefErr
   (* String, boolean and float operators with function syntax. *)
@@ -836,6 +841,16 @@ Fixpoint tokenize_aux
         then
           (* "SUM(" *)
           tokenize_aux fuel' s len i4 (TSum :: acc)
+        else if PrimInt63.eqb c0 80 && PrimInt63.eqb c1u 77 &&
+                PrimInt63.eqb c2u 84 && three_letter_kw_lp
+        then
+          (* "PMT(" *)
+          tokenize_aux fuel' s len i4 (TPmt :: acc)
+        else if PrimInt63.eqb c0 73 && PrimInt63.eqb c1u 82 &&
+                PrimInt63.eqb c2u 82 && three_letter_kw_lp
+        then
+          (* "IRR(" *)
+          tokenize_aux fuel' s len i4 (TIrr :: acc)
         else if PrimInt63.eqb c0 77 && PrimInt63.eqb c1u 73 &&
                 PrimInt63.eqb c2u 78 && three_letter_kw_lp
         then
@@ -862,6 +877,14 @@ Fixpoint tokenize_aux
           else if PrimInt63.eqb c0 79 && PrimInt63.eqb c1u 82 && two_letter_kw_lp
           then
             tokenize_aux fuel' s len i3 (TOr :: acc)
+          else if PrimInt63.eqb c0 80 && PrimInt63.eqb c1u 86 && two_letter_kw_lp
+          then
+            (* "PV(" *)
+            tokenize_aux fuel' s len i3 (TPv :: acc)
+          else if PrimInt63.eqb c0 70 && PrimInt63.eqb c1u 86 && two_letter_kw_lp
+          then
+            (* "FV(" *)
+            tokenize_aux fuel' s len i3 (TFv :: acc)
           else if PrimInt63.eqb c0 84 && PrimInt63.eqb c1u 82 &&
                   PrimInt63.eqb c2u 85 && PrimInt63.eqb c3u 69 &&
                   negb (alnum_at i4)
@@ -888,6 +911,20 @@ Definition tokenize (s : PrimString.string) : option (list token) :=
   tokenize_aux fuel s len 0 [].
 
 (* ----- Parsing ----- *)
+
+(* PV (kind 0), FV (1) or PMT (2) of three to five arguments, the
+   fourth and fifth 0 when left out. *)
+Definition tvm_call (k : Z) (args : list Expr) : option Expr :=
+  match args with
+  | [a; b; c] => Some (ETvm k a b c (EInt 0%Z) (EInt 0%Z))
+  | [a; b; c; d] => Some (ETvm k a b c d (EInt 0%Z))
+  | [a; b; c; d; e] => Some (ETvm k a b c d e)
+  | _ => None
+  end.
+
+(* IRR's guess when none is given: 0.1. *)
+Definition irr_default_guess : Expr :=
+  EFloat (PrimFloat.div (PrimFloat.of_uint63 1) (PrimFloat.of_uint63 10)).
 
 (* Recursive descent.  Each non-terminal returns the parsed Expr
    plus the remaining tokens, or None on syntax error. *)
@@ -1303,6 +1340,32 @@ with parse_factor (fuel : nat) (toks : list token)
       | Some (a, TRParen :: rest') => Some (EToDate a, rest')
       | _ => None
       end
+    (* Financial functions. *)
+    | TPv :: rest =>
+      match parse_arg_list fuel' rest [] with
+      | Some (args, rest') =>
+        match tvm_call 0%Z args with Some e => Some (e, rest') | None => None end
+      | None => None
+      end
+    | TFv :: rest =>
+      match parse_arg_list fuel' rest [] with
+      | Some (args, rest') =>
+        match tvm_call 1%Z args with Some e => Some (e, rest') | None => None end
+      | None => None
+      end
+    | TPmt :: rest =>
+      match parse_arg_list fuel' rest [] with
+      | Some (args, rest') =>
+        match tvm_call 2%Z args with Some e => Some (e, rest') | None => None end
+      | None => None
+      end
+    | TIrr :: TRef r1 :: TColon :: TRef r2 :: TRParen :: rest' =>
+      Some (EIrr irr_default_guess r1 r2, rest')
+    | TIrr :: TRef r1 :: TColon :: TRef r2 :: TComma :: rest =>
+      match parse_top fuel' rest with
+      | Some (g, TRParen :: rest') => Some (EIrr g r1 r2, rest')
+      | _ => None
+      end
     (* #REF! *)
     | TRefErr :: rest => Some (ERef ref_invalid, rest)
     (* String operators with function syntax. *)
@@ -1583,7 +1646,11 @@ Fixpoint expr_depth (e : Expr) : nat :=
   | EMedian _ _ | EModeV _ _ => 1
   | ERandK _ a b => S (Nat.max (expr_depth a) (expr_depth b))
   | ERank x _ _ | EPercentile x _ _ | ENpvZ x _ _
-  | EMatchV x _ _ | EMatchA x _ _ => S (expr_depth x)
+  | EMatchV x _ _ | EMatchA x _ _ | EIrr x _ _ => S (expr_depth x)
+  | ETvm _ a b c d e =>
+    S (Nat.max (expr_depth a)
+         (Nat.max (expr_depth b)
+            (Nat.max (expr_depth c) (Nat.max (expr_depth d) (expr_depth e)))))
   | EVLookup x _ _ i | EHLookup x _ _ i
   | EVLookupA x _ _ i | EHLookupA x _ _ i =>
     S (Nat.max (expr_depth x) (expr_depth i))

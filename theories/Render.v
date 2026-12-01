@@ -397,6 +397,7 @@ Definition reason_text (rsn : err_reason) : PrimString.string :=
   | ROutside e => PrimString.cat "an argument outside its range in " (show_expr e)
   | RTooFew e => PrimString.cat "too few numbers in " (show_expr e)
   | RNoDraw => "a RAND without a drawn value; enter the formula again"
+  | RNoSolution e => PrimString.cat "no rate found for " (show_expr e)
   | RWrongType e => PrimString.cat "a value of the wrong type in " (show_expr e)
   end.
 

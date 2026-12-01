@@ -1079,7 +1079,17 @@ Inductive Expr : Type :=
   | EToFloat : Expr -> Expr
   | EToStr   : Expr -> Expr
   | EToBool  : Expr -> Expr
-  | EToDate  : Expr -> Expr.
+  | EToDate  : Expr -> Expr
+  (* Time value of money: PV (kind 0), FV (kind 1) or PMT (kind 2) of
+     (rate, periods, x, y, type).  x and y are the payment and the
+     future value for PV, the payment and the present value for FV, and
+     the present and the future value for PMT; a nonzero type puts each
+     payment at the start of its period. *)
+  | ETvm     : Z -> Expr -> Expr -> Expr -> Expr -> Expr -> Expr
+  (* IRR(range, guess): the rate at which the cashflows of the range,
+     in row-major order, have a net present value of zero, found by
+     Newton's method from the guess. *)
+  | EIrr     : Expr -> CellRef -> CellRef -> Expr.
 
 Inductive Cell : Type :=
   | CEmpty : Cell
@@ -1291,6 +1301,121 @@ Definition num_as_float (r : EvalResult) : option PrimFloat.float :=
     end
   | EValB _ | EErr | EFuel => None
   end.
+
+(* ----- Financial functions ------------------------------------------ *)
+
+Definition one_float : PrimFloat.float := PrimFloat.of_uint63 1%uint63.
+
+(* [x] to the power [n] by repeated squaring, [acc] times it, over at
+   most [fuel] halvings of [n]. *)
+Fixpoint fpow_aux (x acc : PrimFloat.float) (n : Z) (fuel : nat) : PrimFloat.float :=
+  match fuel with
+  | O => acc
+  | S fuel' =>
+    if Z.leb n 0%Z then acc
+    else fpow_aux (PrimFloat.mul x x)
+           (if Z.odd n then PrimFloat.mul acc x else acc) (Z.div n 2%Z) fuel'
+  end.
+
+(* [x] to the integer power [n]. *)
+Definition fpow_z (x : PrimFloat.float) (n : Z) : PrimFloat.float :=
+  if Z.ltb n 0%Z then PrimFloat.div one_float (fpow_aux x one_float (Z.opp n) 64)
+  else fpow_aux x one_float n 64.
+
+(* PV (kind 0), FV (kind 1) or PMT (kind 2) at rate [r] over [n]
+   periods, with [due] for payments at the start of each period:
+   with G = (1 + r)^n, A = (G - 1) / r (or n when r is 0) and
+   D = 1 + r for payments due, 1 otherwise,
+     PV  = -(fv + pmt D A) / G,
+     FV  = -(pv G + pmt D A),
+     PMT = -(pv G + fv) / (D A). *)
+Definition tvm (k : Z) (r : PrimFloat.float) (n : Z) (x y : PrimFloat.float)
+    (due : bool) : EvalResult :=
+  let g := fpow_z (PrimFloat.add one_float r) n in
+  let a := if PrimFloat.eqb r zero_float then float_of_z n
+           else PrimFloat.div (PrimFloat.sub g one_float) r in
+  let d := if due then PrimFloat.add one_float r else one_float in
+  let da := PrimFloat.mul d a in
+  if Z.eqb k 0%Z then
+    float_result (PrimFloat.opp (PrimFloat.div (PrimFloat.add y (PrimFloat.mul x da)) g))
+  else if Z.eqb k 1%Z then
+    float_result (PrimFloat.opp (PrimFloat.add (PrimFloat.mul y g) (PrimFloat.mul x da)))
+  else if PrimFloat.eqb da zero_float then EErr
+  else
+    float_result (PrimFloat.opp (PrimFloat.div (PrimFloat.add (PrimFloat.mul x g) y) da)).
+
+(* PV, FV or PMT of evaluated arguments: numbers, the periods a whole
+   number of 0 or more. *)
+Definition tvm_result (k : Z) (rr rn rx ry rd : EvalResult) : EvalResult :=
+  match num_as_float rr, rn, num_as_float rx, num_as_float ry, num_as_float rd with
+  | Some r, EVal n, Some x, Some y, Some d =>
+    if Z.ltb n 0%Z then EErr else tvm k r n x y (float_nonzero d)
+  | _, _, _, _, _ => EErr
+  end.
+
+(* The net present value of the cashflows [vs] with [x] = 1 / (1 + r)
+   and its derivative in r, added to [f] and [d]; [xi] is x to the
+   power of the first cashflow's place [i]. *)
+Fixpoint npv_slope (vs : list Z) (x xi : PrimFloat.float) (i : Z)
+    (f d : PrimFloat.float) : PrimFloat.float * PrimFloat.float :=
+  match vs with
+  | nil => (f, d)
+  | v :: rest =>
+    let fv := float_of_z v in
+    npv_slope rest x (PrimFloat.mul xi x) (Z.add i 1%Z)
+      (PrimFloat.add f (PrimFloat.mul fv xi))
+      (PrimFloat.sub d (PrimFloat.mul (PrimFloat.mul (float_of_z i) fv)
+                                      (PrimFloat.mul xi x)))
+  end.
+
+Definition irr_tolerance : PrimFloat.float :=
+  PrimFloat.div one_float (float_of_z 1000000000000%Z).
+
+(* Newton's method for the rate at which [vs] has a net present value
+   of zero, from [r], at most [k] steps. *)
+Fixpoint irr_iter (vs : list Z) (r : PrimFloat.float) (k : nat)
+  : option PrimFloat.float :=
+  match k with
+  | O => None
+  | S k' =>
+    if PrimFloat.leb (PrimFloat.add one_float r) zero_float then None
+    else
+      let x := PrimFloat.div one_float (PrimFloat.add one_float r) in
+      let fd := npv_slope vs x one_float 0%Z zero_float zero_float in
+      if PrimFloat.eqb (snd fd) zero_float then None
+      else
+        let r' := PrimFloat.sub r (PrimFloat.div (fst fd) (snd fd)) in
+        if PrimFloat.ltb (PrimFloat.abs (PrimFloat.sub r' r)) irr_tolerance
+        then Some r' else irr_iter vs r' k'
+  end.
+
+Definition irr_result (vs : list Z) (guess : PrimFloat.float) : EvalResult :=
+  match irr_iter vs guess 100 with
+  | Some r => float_result r
+  | None => EErr
+  end.
+
+Theorem tvm_zero_rate_smoke :
+  tvm 2%Z zero_float 12%Z (float_of_z 1200%Z) zero_float false
+  = EFVal (float_of_z (-100)%Z).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem tvm_doubling_smoke :
+  (tvm 1%Z one_float 2%Z (float_of_z (-1)%Z) zero_float false,
+   tvm 0%Z one_float 2%Z (float_of_z (-1)%Z) zero_float false)
+  = (EFVal (float_of_z 3%Z),
+     EFVal (PrimFloat.div (float_of_z 3%Z) (float_of_z 4%Z))).
+Proof. vm_compute. reflexivity. Qed.
+
+(* -100 then 110 returns ten percent. *)
+Theorem irr_smoke :
+  match irr_result [(-100)%Z; 110%Z] (PrimFloat.div one_float (float_of_z 10%Z)) with
+  | EFVal r =>
+    PrimFloat.ltb (PrimFloat.abs (PrimFloat.sub r (PrimFloat.div one_float (float_of_z 10%Z))))
+      (PrimFloat.div one_float (float_of_z 1000000000%Z))
+  | _ => false
+  end = true.
+Proof. vm_compute. reflexivity. Qed.
 
 (* Arithmetic and comparison over mixed operands.  Two integer
    operands (numeric strings included) go through [combine_bin] in Z;
@@ -2121,6 +2246,38 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
       | EErr     => EErr
       | EFuel    => EFuel
       end
+    | ETvm k r n x y d =>
+      match eval_expr fuel' visited s r,
+            eval_expr fuel' visited s n,
+            eval_expr fuel' visited s x,
+            eval_expr fuel' visited s y,
+            eval_expr fuel' visited s d with
+      | EFuel, _, _, _, _ => EFuel
+      | _, EFuel, _, _, _ => EFuel
+      | _, _, EFuel, _, _ => EFuel
+      | _, _, _, EFuel, _ => EFuel
+      | _, _, _, _, EFuel => EFuel
+      | rr, rn, rx, ry, rd => tvm_result k rr rn rx ry rd
+      end
+    | EIrr g tl br =>
+      match eval_expr fuel' visited s g with
+      | EFuel => EFuel
+      | EVal gv =>
+        match walk_list_rows fuel' visited s
+                (cell_col_of tl) (cell_col_of br)
+                (cell_row_of tl) (cell_row_of br) nil with
+        | None => EFuel
+        | Some xs => irr_result (zlist_rev xs) (float_of_z gv)
+        end
+      | EFVal gf =>
+        match walk_list_rows fuel' visited s
+                (cell_col_of tl) (cell_col_of br)
+                (cell_row_of tl) (cell_row_of br) nil with
+        | None => EFuel
+        | Some xs => irr_result (zlist_rev xs) gf
+        end
+      | EValS _ | EValB _ | EErr => EErr
+      end
     | EAvg tl br =>
       let lc := cell_col_of tl in
       let hc := cell_col_of br in
@@ -2586,6 +2743,14 @@ Fixpoint subst_rand (st : Z) (e : Expr) : Expr * Z :=
     let '(a', st1) := subst_rand st a in (EToBool a', st1)
   | EToDate a =>
     let '(a', st1) := subst_rand st a in (EToDate a', st1)
+  | ETvm k a b c d e =>
+    let '(a', st1) := subst_rand st a in
+    let '(b', st2) := subst_rand st1 b in
+    let '(c', st3) := subst_rand st2 c in
+    let '(d', st4) := subst_rand st3 d in
+    let '(e', st5) := subst_rand st4 e in (ETvm k a' b' c' d' e', st5)
+  | EIrr g tl br =>
+    let '(g', st1) := subst_rand st g in (EIrr g' tl br, st1)
   end.
 
 (* Bake the randomness of a freshly parsed formula for cell index

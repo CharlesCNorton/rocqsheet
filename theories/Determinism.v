@@ -77,6 +77,8 @@ Fixpoint float_free (e : Expr) : bool :=
   | EToStr a | EToBool a | EToDate a => float_free a
   | EFloat _ | EFAdd _ _ | EFSub _ _ | EFMul _ _ | EFDiv _ _
   | EToInt _ | EToFloat _ => false
+  (* The financial functions compute in floats. *)
+  | ETvm _ _ _ _ _ _ | EIrr _ _ _ => false
   (* A negative exponent computes the float reciprocal. *)
   | EPow _ _ => false
   (* The wall clock is host state: deterministic per query, not

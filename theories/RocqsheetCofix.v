@@ -207,6 +207,8 @@ Definition trans (st : State) : State + option Z :=
   | PCEval _ (EToStr _) => inr None
   | PCEval _ (EToBool _) => inr None
   | PCEval _ (EToDate _) => inr None
+  | PCEval _ (ETvm _ _ _ _ _ _) => inr None
+  | PCEval _ (EIrr _ _ _) => inr None
   | PCSumStep visited lc hc col row hr acc =>
       if PrimInt63.ltb hr row then
         inl (mkSt (st_sheet st) (PCApply (Some acc)) (st_stack st))

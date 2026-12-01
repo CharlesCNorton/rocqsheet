@@ -1921,6 +1921,44 @@ void test_utf8_text() {
   check("utf8/replace", value("=REPLACE(A1, 2, 1, \"e\")") == "hello \xE2\x82\xAC");
 }
 
+// PV, FV and PMT match the standard annuity formulas, IRR finds the
+// rate at which the cashflows' net present value is zero, and the
+// formulas print back as written, with IRR's guess shown.
+void test_financial() {
+  auto ls = empty_book();
+  const char* flows[] = {"-100", "30", "40", "50"};
+  for (int64_t r = 0; r < 4; ++r)
+    ls = Edit::commit_to(ls, S::CellRef{0, r}, flows[r]);
+  auto number = [&](const std::string& f) {
+    auto l = Edit::commit_to(ls, S::CellRef{2, 0}, f);
+    const auto r = S::eval_cell(S::DEFAULT_FUEL, l.ls_sheet, S::CellRef{2, 0});
+    return std::holds_alternative<S::EvalResult::EFVal>(r.v())
+               ? std::get<S::EvalResult::EFVal>(r.v()).d_a0
+               : std::nan("");
+  };
+  auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+  check("finance/pmt", near(number("=PMT(0.05, 10, 1000)"), -129.5045749654567));
+  check("finance/pmt due", near(number("=PMT(0.05, 10, 1000, 0, 1)"), -123.3376904432921));
+  check("finance/pv", near(number("=PV(0.05, 10, -100)"), 772.1734929184818));
+  check("finance/fv", near(number("=FV(0.05, 10, -100)"), 1257.789253554884));
+  check("finance/zero rate", near(number("=PMT(0, 12, 1200)"), -100.0));
+  const double r = number("=IRR(A1:A4)");
+  const double npv = -100 + 30 / (1 + r) + 40 / std::pow(1 + r, 2) + 50 / std::pow(1 + r, 3);
+  check("finance/irr", !std::isnan(r) && std::fabs(npv) < 1e-6);
+  check("finance/periods whole", std::isnan(number("=PMT(0.05, 2.5, 1000)")));
+  auto printed = [&](const std::string& f) {
+    return src_at(Edit::commit_to(ls, S::CellRef{2, 0}, f), 2, 0);
+  };
+  check("finance/print", printed("=PMT(0.05,10,1000)") == "=PMT(0.05,10,1000)" &&
+                             printed("=FV(0.05,10,-100,0,1)") == "=FV(0.05,10,-100,0,1)" &&
+                             printed("=IRR(A1:A4)") == "=IRR(A1:A4,0.1)");
+  auto flat = Edit::commit_to(ls, S::CellRef{0, 0}, "100");
+  flat = Edit::commit_to(flat, S::CellRef{2, 0}, "=IRR(A1:A4)");
+  check("finance/irr without a rate",
+        Render::cell_tip(flat, S::CellRef{2, 0}) ==
+            "#ERR: no rate found for IRR(A1:A4,0.1)");
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -2074,6 +2112,7 @@ int main() {
   test_column_filters();
   test_autofill();
   test_utf8_text();
+  test_financial();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

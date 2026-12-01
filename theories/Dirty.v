@@ -54,8 +54,12 @@ Fixpoint expr_references (r : CellRef) (e : Expr) : bool :=
         (orb (expr_references r c) (expr_references r d))
   | EMedian tl br | EModeV tl br => in_rect r tl br
   | ERank x tl br | EPercentile x tl br | ENpvZ x tl br
-  | EMatchV x tl br | EMatchA x tl br =>
+  | EMatchV x tl br | EMatchA x tl br | EIrr x tl br =>
     orb (expr_references r x) (in_rect r tl br)
+  | ETvm _ a b c d e =>
+    orb (orb (expr_references r a) (expr_references r b))
+        (orb (expr_references r c)
+             (orb (expr_references r d) (expr_references r e)))
   | EVLookup x tl br i | EHLookup x tl br i
   | EVLookupA x tl br i | EHLookupA x tl br i =>
     orb (orb (expr_references r x) (expr_references r i))

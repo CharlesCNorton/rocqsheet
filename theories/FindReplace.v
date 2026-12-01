@@ -115,6 +115,11 @@ Fixpoint replace_int_in_expr (from to : Z) (e : Expr) : Expr :=
   | EToStr a => EToStr (replace_int_in_expr from to a)
   | EToBool a => EToBool (replace_int_in_expr from to a)
   | EToDate a => EToDate (replace_int_in_expr from to a)
+  | ETvm k a b c d e =>
+    ETvm k (replace_int_in_expr from to a) (replace_int_in_expr from to b)
+      (replace_int_in_expr from to c) (replace_int_in_expr from to d)
+      (replace_int_in_expr from to e)
+  | EIrr g tl br => EIrr (replace_int_in_expr from to g) tl br
   end.
 
 Theorem replace_idempotent_when_equal :
@@ -123,6 +128,7 @@ Proof.
   intros n e. induction e; simpl; try reflexivity;
     try (rewrite IHe1; rewrite IHe2; reflexivity);
     try (rewrite IHe; reflexivity);
+    try (rewrite IHe1, IHe2, IHe3, IHe4, IHe5; reflexivity);
     try (rewrite IHe1, IHe2, IHe3, IHe4; reflexivity);
     try (rewrite IHe1, IHe2, IHe3; reflexivity).
   destruct (Z.eqb z n) eqn:H.

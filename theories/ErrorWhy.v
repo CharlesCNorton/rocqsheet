@@ -31,6 +31,8 @@ Inductive err_reason : Type :=
   | RTooFew : Expr -> err_reason
   (* A RAND whose value was never drawn. *)
   | RNoDraw : err_reason
+  (* A search for a rate, as IRR's, that finds none. *)
+  | RNoSolution : Expr -> err_reason
   (* An operand of the wrong type, such as text in arithmetic. *)
   | RWrongType : Expr -> err_reason.
 
@@ -91,6 +93,8 @@ Definition operands (e : Expr) : list Expr :=
   | EHLookupA x _ _ c => [x; c]
   | EIndex _ _ r c => [r; c]
   | ERandK _ lo hi => [lo; hi]
+  | ETvm _ a b c d e => [a; b; c; d; e]
+  | EIrr g _ _ => [g]
   | _ => []
   end.
 
@@ -101,7 +105,8 @@ Definition range_read (e : Expr) : option (CellRef * CellRef) :=
   | ECountA tl br | ESumIf tl br _ _ _ | ECountIf tl br _ _
   | EAvgIf tl br _ _ _ | EVarSamp tl br | EVarPop tl br
   | EStdevSamp tl br | EStdevPop tl br | EMedian tl br | EModeV tl br
-  | ERank _ tl br | EPercentile _ tl br | ENpvZ _ tl br => Some (tl, br)
+  | ERank _ tl br | EPercentile _ tl br | ENpvZ _ tl br
+  | EIrr _ tl br => Some (tl, br)
   | _ => None
   end.
 
@@ -165,7 +170,8 @@ Definition own_reason (visited : VisitedSet) (s : Sheet) (e : Expr)
   | EHLookup _ tl br c | EHLookupA _ tl br c =>
     if outside (ev visited s c) (span (cell_row_of tl) (cell_row_of br))
     then ROutside e else RNotFound e
-  | EIndex _ _ _ _ | ENpvZ _ _ _ => ROutside e
+  | EIndex _ _ _ _ | ENpvZ _ _ _ | ETvm _ _ _ _ _ _ => ROutside e
+  | EIrr _ _ _ => RNoSolution e
   | EPercentile k _ _ =>
     match ev visited s k with
     | EVal v => if orb (Z.ltb v 0) (Z.ltb 100 v) then ROutside e else RTooFew e

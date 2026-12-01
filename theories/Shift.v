@@ -122,6 +122,11 @@ Fixpoint shift_refs (dc dr : int) (e : Expr) : Expr :=
   | EToStr a => EToStr (shift_refs dc dr a)
   | EToBool a => EToBool (shift_refs dc dr a)
   | EToDate a => EToDate (shift_refs dc dr a)
+  | ETvm k a b c d e =>
+    ETvm k (shift_refs dc dr a) (shift_refs dc dr b) (shift_refs dc dr c)
+      (shift_refs dc dr d) (shift_refs dc dr e)
+  | EIrr g tl br =>
+    EIrr (shift_refs dc dr g) (shift_ref dc dr tl) (shift_ref dc dr br)
   end.
 
 (* [e] with [f] applied to every reference, each corner of a range
@@ -205,6 +210,10 @@ Fixpoint map_refs (f : CellRef -> CellRef) (e : Expr) : Expr :=
   | EToStr a => EToStr (map_refs f a)
   | EToBool a => EToBool (map_refs f a)
   | EToDate a => EToDate (map_refs f a)
+  | ETvm k a b c d e =>
+    ETvm k (map_refs f a) (map_refs f b) (map_refs f c) (map_refs f d)
+      (map_refs f e)
+  | EIrr g tl br => EIrr (map_refs f g) (f tl) (f br)
   end.
 
 (* [r] moved [dc] columns and [dr] rows, where an offset below zero is
@@ -258,7 +267,7 @@ Theorem shift_refs_zero : forall e, shift_refs 0 0 e = e.
 Proof.
   induction e; simpl;
     try rewrite IHe1; try rewrite IHe2; try rewrite IHe3;
-    try rewrite IHe4;
+    try rewrite IHe4; try rewrite IHe5;
     try rewrite IHe;
     try rewrite !shift_ref_zero;
     reflexivity.
@@ -552,6 +561,12 @@ Fixpoint adjust_refs (ge : grid_edit) (e : Expr) : Expr :=
   | EToStr a => EToStr (adjust_refs ge a)
   | EToBool a => EToBool (adjust_refs ge a)
   | EToDate a => EToDate (adjust_refs ge a)
+  | ETvm k a b c d e =>
+    ETvm k (adjust_refs ge a) (adjust_refs ge b) (adjust_refs ge c)
+      (adjust_refs ge d) (adjust_refs ge e)
+  | EIrr g tl br =>
+    let g' := adjust_refs ge g in
+    ge_range_expr ge tl br (fun tl' br' => EIrr g' tl' br')
   end.
 
 Fixpoint adjust_sheet_aux (ge : grid_edit) (s : Sheet) (idx : int)

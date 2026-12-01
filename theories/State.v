@@ -283,6 +283,20 @@ Theorem str_literal_doubles_quotes :
           (PrimString.cat dquote_str (PrimString.cat "b" dquote_str)))).
 Proof. vm_compute. reflexivity. Qed.
 
+Definition is_int_zero (e : Expr) : bool :=
+  match e with EInt z => Z.eqb z 0%Z | _ => false end.
+
+Definition tvm_name (k : Z) : PrimString.string :=
+  if Z.eqb k 0%Z then "PV(" else if Z.eqb k 1%Z then "FV(" else "PMT(".
+
+(* The fourth and fifth arguments of PV, FV or PMT, printed [ds] and
+   [es], as they print after the third: only those up to the last that
+   is not 0 ([dz] and [ez] say which are 0). *)
+Definition tvm_tail (dz ez : bool) (ds es : PrimString.string)
+  : PrimString.string :=
+  if ez then (if dz then "" else PrimString.cat "," ds)
+  else PrimString.cat "," (PrimString.cat ds (PrimString.cat "," es)).
+
 (* Precedence levels of the formula grammar: 0 is a comparison (the
    top of a formula or of an argument), 1 a sum, 2 a product, 3 a
    factor.  A binary operator prints its left operand at its own level
@@ -560,6 +574,22 @@ Fixpoint show_expr_at (lvl : nat) (e : Expr) : PrimString.string :=
     PrimString.cat "TO_BOOL(" (PrimString.cat (show_expr_at 0 a) ")")
   | EToDate a =>
     PrimString.cat "TO_DATE(" (PrimString.cat (show_expr_at 0 a) ")")
+  | ETvm k a b c d e =>
+    (* The fourth and fifth arguments print only when they are not 0. *)
+    PrimString.cat (tvm_name k)
+      (PrimString.cat (show_expr_at 0 a)
+        (PrimString.cat ","
+          (PrimString.cat (show_expr_at 0 b)
+            (PrimString.cat ","
+              (PrimString.cat (show_expr_at 0 c)
+                (PrimString.cat
+                   (tvm_tail (is_int_zero d) (is_int_zero e)
+                      (show_expr_at 0 d) (show_expr_at 0 e))
+                   ")"))))))
+  | EIrr g tl br =>
+    PrimString.cat "IRR("
+      (PrimString.cat (range_label tl br)
+        (PrimString.cat "," (PrimString.cat (show_expr_at 0 g) ")")))
   | EMin tl br =>
     PrimString.cat "MIN(" (PrimString.cat (range_label tl br) ")")
   | EMax tl br =>

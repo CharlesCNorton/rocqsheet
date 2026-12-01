@@ -645,6 +645,24 @@ Proof.
         destruct (eval_expr fuel visited s e) eqn:Ea; try congruence;
           rewrite (IHe e fuel' visited s Hle') by congruence;
           rewrite Ea; reflexivity.
+      * (* ETvm *)
+        rewrite (IHe e1 fuel' visited s Hle') by not_fuel_arg Hnf.
+        rewrite (IHe e2 fuel' visited s Hle') by not_fuel_arg Hnf.
+        rewrite (IHe e3 fuel' visited s Hle') by not_fuel_arg Hnf.
+        rewrite (IHe e4 fuel' visited s Hle') by not_fuel_arg Hnf.
+        rewrite (IHe e5 fuel' visited s Hle') by not_fuel_arg Hnf.
+        reflexivity.
+      * (* EIrr *)
+        destruct (eval_expr fuel visited s e) eqn:Ex;
+          simpl in Hnf; try congruence;
+          rewrite (IHe e fuel' visited s Hle') by congruence;
+          rewrite Ex;
+          try reflexivity;
+          destruct (walk_list_rows fuel visited s _ _ _ _ nil) eqn:El;
+          simpl in Hnf; try congruence;
+          rewrite (IHlr _ _ _ _ _ fuel' visited s Hle') by congruence;
+          rewrite El;
+          reflexivity.
     + (* Eval_at_ref *)
       intros r fuel' visited s Hle Hnf.
       destruct fuel' as [|fuel']; [lia|].

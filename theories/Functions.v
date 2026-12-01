@@ -59,6 +59,9 @@ Definition functions
      "FIND(A1, B1)");
     ("FMUL", "a, b", "Product of two floats", "FMUL(1.5, 2.0)");
     ("FSUB", "a, b", "Difference of two floats", "FSUB(2.5, 1.0)");
+    ("FV", "rate, periods, payment[, present, type]",
+     "Future value of equal payments over whole periods at a fixed rate; type 1 pays at the start of each period",
+     "FV(0.05, 10, -100)");
     ("HLOOKUP", "x, range, row[, approx]",
      "The cell in row of range below the first-row match for x; approx 1 takes the largest value not above x",
      "HLOOKUP(5, A1:F3, 2)");
@@ -73,6 +76,9 @@ Definition functions
     ("INDEX", "range, row, column",
      "The cell at the 1-based row and column of range",
      "INDEX(A1:C9, 2, 3)");
+    ("IRR", "range[, guess]",
+     "The rate at which the cashflows of range, row by row, have a net present value of zero",
+     "IRR(A1:A5)");
     ("LEN", "text", "Number of characters in the text", "LEN(A1)");
     ("LOWER", "text", "The text in lower case", "LOWER(A1)");
     ("MATCH", "x, range[, type]",
@@ -92,6 +98,12 @@ Definition functions
     ("PERCENTILE", "range, k",
      "Nearest-rank k-th percentile of range, k from 0 to 100",
      "PERCENTILE(A1:A9, 90)");
+    ("PMT", "rate, periods, present[, future, type]",
+     "The payment each period that takes present to future over whole periods at a fixed rate",
+     "PMT(0.05, 10, 1000)");
+    ("PV", "rate, periods, payment[, future, type]",
+     "Present value of equal payments over whole periods at a fixed rate",
+     "PV(0.05, 10, -100)");
     ("RAND", "", "A float in [0, 1), drawn when the cell is committed",
      "RAND()");
     ("RANDBETWEEN", "lo, hi",
