@@ -582,6 +582,28 @@ inline bool shift_key_pressed(const std::string& k) {
   return key != ImGuiKey_None && ImGui::IsKeyPressed(key);
 }
 
+// ----- Clipboard origin -------------------------------------------------
+// The text of the app's last copy and the cell it was copied from, so
+// that pasting that text moves its formulas as a copy does.
+
+inline std::string g_clip_text;
+inline int64_t g_clip_col = 0;
+inline int64_t g_clip_row = 0;
+inline bool g_clip_set = false;
+
+inline void clip_origin_set(const std::string& t, int64_t c, int64_t r) {
+  g_clip_text = t;
+  g_clip_col = c;
+  g_clip_row = r;
+  g_clip_set = true;
+}
+
+inline std::pair<bool, std::pair<int64_t, int64_t>> clip_origin(
+    const std::string& t) {
+  if (g_clip_set && t == g_clip_text) return {true, {g_clip_col, g_clip_row}};
+  return {false, {0, 0}};
+}
+
 // A press of the named arrow key with Ctrl held and neither Shift nor
 // Alt: the jump to the next non-empty cell.
 inline bool ctrl_arrow_pressed(const std::string& k) {

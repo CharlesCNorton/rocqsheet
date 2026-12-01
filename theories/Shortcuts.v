@@ -182,15 +182,6 @@ Definition do_ctrl_left  : loop_state -> loop_state :=
   do_ctrl_arrow (PrimInt63.sub 0 1) 0.
 Definition do_ctrl_right : loop_state -> loop_state := do_ctrl_arrow 1 0.
 
-(* Ctrl+X cuts: copy to OS clipboard, then clear. *)
-Definition do_cut (ls : loop_state) : itree imguiE loop_state :=
-  match ls_selected ls with
-  | None => Ret ls
-  | Some r =>
-    _ <- clipboard_set (fbar_for_cell (ls_edit_buf ls) (ls_sheet ls) r) ;;
-    Ret (commit_to ls r "")
-  end.
-
 (* [ls] with the view settings replaced.  They are not saved, so the
    workbook does not become dirty. *)
 Definition set_view (ls : loop_state) (show : bool) (zoom : Z) (auto : bool)
@@ -310,8 +301,8 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
   let ls23 := cond_apply (andb grid del) do_clear_selection ls22 in
   x <- ctrl_key_pressed "x" ;;
   ls24 <- (if andb grid x then do_cut ls23 else Ret ls23) ;;
-  (* Ctrl+C copies the selected cell's text; Ctrl+V puts the clipboard
-     in the formula bar. *)
+  (* Ctrl+C copies the selection; Ctrl+V pastes a block of cells from
+     the active cell on, or puts one value in the formula bar. *)
   c <- ctrl_key_pressed "c" ;;
   (if andb grid c then do_copy ls24 else Ret tt) ;;
   v <- ctrl_key_pressed "v" ;;

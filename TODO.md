@@ -43,4 +43,3 @@
 41. Add a high-contrast theme plus a theme switcher in the Edit menu: light, dark, high-contrast-light, high-contrast-dark — currently the only theme is `ImGui::StyleColorsDark`.
 42. Make font size and UI scale configurable per session and persisted via `~/.config/rocqsheet/config`: font size in points, UI scale factor, accessibility-mode toggle that drives both — currently every dimension is hardcoded.
 43. Build a Print Preview window: render the same range that PDF Export would emit, but inside an ImGui sub-window with page-by-page navigation and a paper-size selector — currently the only way to see the printable output is to open the emitted PDF.
-44. Extend `do_copy` to emit tab-separated values when the selection covers multiple cells, and `do_paste` to parse TSV from the clipboard back into the swept range — the cross-process half of OS-clipboard interop already works through ImGui's GLFW backend; this completes the range-aware half.

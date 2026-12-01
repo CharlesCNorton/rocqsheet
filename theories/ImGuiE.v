@@ -152,7 +152,12 @@ Inductive imguiE : Type -> Type :=
   | EPendingOpenGet   : imguiE PrimString.string
   (* A press of the named key with Shift held and neither Ctrl nor
      Alt: the selection-extending twin of [EKeyPressed]. *)
-  | EShiftKeyPressed  : PrimString.string -> imguiE bool.
+  | EShiftKeyPressed  : PrimString.string -> imguiE bool
+  (* The app's last copy: its text and the cell it was copied from. *)
+  | EClipOriginSet    : PrimString.string -> int -> int -> imguiE unit
+  (* Whether the text is the app's last copy, and the cell it was copied
+     from. *)
+  | EClipOrigin       : PrimString.string -> imguiE (bool * (int * int)).
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -284,6 +289,10 @@ Definition pending_open_get : itree imguiE PrimString.string :=
   trigger EPendingOpenGet.
 Definition shift_key_pressed (k : PrimString.string) : itree imguiE bool :=
   trigger (EShiftKeyPressed k).
+Definition clip_origin_set (t : PrimString.string) (c r : int)
+  : itree imguiE unit := trigger (EClipOriginSet t c r).
+Definition clip_origin (t : PrimString.string)
+  : itree imguiE (bool * (int * int)) := trigger (EClipOrigin t).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -362,7 +371,9 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::want_text_input()"
     "modal_helpers::pending_open_set(%a0)"
     "modal_helpers::pending_open_get()"
-    "imgui_helpers::shift_key_pressed(%a0)" ]
+    "imgui_helpers::shift_key_pressed(%a0)"
+    "imgui_helpers::clip_origin_set(%a0, %a1, %a2)"
+    "imgui_helpers::clip_origin(%a0)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h".
 
@@ -499,3 +510,7 @@ Crane Extract Inlined Constant pending_open_get =>
   "modal_helpers::pending_open_get()" From "modal_helpers.h".
 Crane Extract Inlined Constant shift_key_pressed =>
   "imgui_helpers::shift_key_pressed(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant clip_origin_set =>
+  "imgui_helpers::clip_origin_set(%a0, %a1, %a2)" From "imgui_helpers.h".
+Crane Extract Inlined Constant clip_origin =>
+  "imgui_helpers::clip_origin(%a0)" From "imgui_helpers.h".

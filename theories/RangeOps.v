@@ -1,22 +1,27 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
 (* Edits of the selected range: clearing it, filling down or right
    from its first row or column, sorting its rows by the active cell's
-   column, painting the active cell's format over it, and bold on or
-   off across it.  Each is one undoable edit. *)
+   column, painting the active cell's format over it, bold on or off
+   across it, and copy, cut and paste of it as tab-separated text.
+   Each edit is one undoable step. *)
 
 From Corelib Require Import PrimString PrimInt63 PrimFloat.
 From Stdlib Require Import List BinInt.
 From Stdlib.Numbers.Cyclic.Int63 Require Import Uint63.
 From Crane Require Extraction.
 From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
+From Crane Require Import Monads.ITree.
 From Rocqsheet Require Import Rocqsheet.
+From Rocqsheet Require Import ImGuiE.
 From Rocqsheet Require Import Formatting.
 From Rocqsheet Require Import Shift.
 From Rocqsheet Require Import State.
+From Rocqsheet Require Import Csv.
 From Rocqsheet Require Import Edit.
 Import ListNotations.
 Import Rocqsheet.
 
+Open Scope itree_scope.
 Open Scope int63_scope.
 Local Open Scope pstring_scope.
 
@@ -361,6 +366,173 @@ Definition do_toggle_bold (ls : loop_state) : loop_state :=
          (set_rect_formats tl br (fun r => with_bold (lookup_format fm r) b) fm))
   | _, _ => ls
   end.
+
+(* ----- Copy and paste ------------------------------------------------ *)
+
+Definition tab_str : PrimString.string := PrimString.make 1 9.
+
+(* A field of tab-separated text: quoted, with its quotes doubled, when
+   it holds a tab or a line break or starts with a quote. *)
+Definition tsv_field (t : PrimString.string) : PrimString.string :=
+  if orb (orb (Z.ltb 0%Z (str_find tab_str t))
+              (Z.ltb 0%Z (str_find newline_str t)))
+         (orb (Z.ltb 0%Z (str_find cr_str t))
+              (Z.eqb (str_find dquote_str t) 1%Z))
+  then str_literal t else t.
+
+(* Columns [c] to [hc] of row [r], tab-separated; [lc] is the first. *)
+Fixpoint tsv_row (ls : loop_state) (r lc c hc : int) (fuel : nat)
+    (acc : PrimString.string) : PrimString.string :=
+  match fuel with
+  | O => acc
+  | S fuel' =>
+    if PrimInt63.ltb hc c then acc
+    else
+      let f := tsv_field (fbar_for_cell (ls_edit_buf ls) (ls_sheet ls)
+                                        (mkRef c r)) in
+      tsv_row ls r lc (PrimInt63.add c 1) hc fuel'
+        (if PrimInt63.eqb c lc then f
+         else PrimString.cat acc (PrimString.cat tab_str f))
+  end.
+
+(* Rows [r] to [hr], each ending in a line break. *)
+Fixpoint tsv_rows (ls : loop_state) (lc hc r hr : int) (fuel : nat)
+    (acc : PrimString.string) : PrimString.string :=
+  match fuel with
+  | O => acc
+  | S fuel' =>
+    if PrimInt63.ltb hr r then acc
+    else
+      tsv_rows ls lc hc (PrimInt63.add r 1) hr fuel'
+        (PrimString.cat acc
+           (PrimString.cat (tsv_row ls r lc lc hc 300 "") newline_str))
+  end.
+
+(* The clipboard text of the rectangle [tl:br]: one cell's source, or
+   the sources of a range as tab-separated rows. *)
+Definition copy_text (ls : loop_state) (tl br : CellRef) : PrimString.string :=
+  if cellref_eqb tl br
+  then tsv_field (fbar_for_cell (ls_edit_buf ls) (ls_sheet ls) tl)
+  else tsv_rows ls (cell_col_of tl) (cell_col_of br)
+         (cell_row_of tl) (cell_row_of br) 300 "".
+
+(* Whether clipboard text is a block of cells rather than one value:
+   it holds a tab, or a line break before its last character. *)
+Definition is_block (t : PrimString.string) : bool :=
+  orb (Z.ltb 0%Z (str_find tab_str t))
+      (Z.ltb 0%Z (str_find newline_str
+                    (PrimString.sub t 0
+                       (PrimInt63.sub (PrimString.length t) 1)))).
+
+(* The write a pasted field makes at a grid cell: the cell its text
+   makes, with a formula moved [dc] columns and [dr] rows when [moved],
+   or the text itself when it is a formula that does not parse. *)
+Definition paste_field_out (seed : Z) (moved : bool) (dc dr : int)
+    (field : PrimString.string) (col row : int) : option (int * Cell) :=
+  if orb (PrimInt63.leb NUM_COLS col) (PrimInt63.leb NUM_ROWS row) then None
+  else
+    let r := mkRef col row in
+    Some (cell_index r,
+          match cell_of_text seed r field with
+          | Some c => if moved then offset_cell dc dr c else c
+          | None => CStr field
+          end).
+
+(* The write of the last field of pasted text, unless the text ended in
+   a line break and the field is the empty start of the next line.  A
+   function of its own, so the extraction initializes the pasted sheet
+   from a call: a [let]-bound [if] is declared before it is assigned,
+   and a sheet has no default constructor. *)
+Definition final_out
+    (conv : PrimString.string -> int -> int -> option (int * Cell))
+    (line_end : bool) (final : csv_cursor) (ac ar : int)
+  : option (int * Cell) :=
+  if line_end then None
+  else conv (cc_field final) (PrimInt63.add ac (cc_col final))
+            (PrimInt63.add ar (cc_row final)).
+
+(* Tab-separated text pasted with its first field at [a], as one edit.
+   With [moved], the text is the app's own copy from the cell [dc]
+   columns and [dr] rows before [a], and its formulas move as a copy's
+   do.  Pending input under the pasted cells is dropped, and the pasted
+   rectangle becomes the selection. *)
+Definition paste_block (ls : loop_state) (a : CellRef)
+    (txt : PrimString.string) (moved : bool) (dc dr : int) : loop_state :=
+  let conv := paste_field_out (ls_seed ls) moved dc dr in
+  let '(s1, final) := delimited_run 9 conv txt (ls_sheet ls) a in
+  let ac := cell_col_of a in
+  let ar := cell_row_of a in
+  let line_end := andb (PrimInt63.eqb (cc_col final) 0)
+                       (PrimInt63.eqb (PrimString.length (cc_field final)) 0) in
+  let rows := if line_end then cc_row final
+              else PrimInt63.add (cc_row final) 1 in
+  if PrimInt63.eqb rows 0 then ls
+  else
+    let s2 := apply_out s1 (final_out conv line_end final ac ar) in
+    let last_c := int_max (cc_maxc final) (cc_col final) in
+    let br := mkRef (int_min (PrimInt63.sub NUM_COLS 1) (PrimInt63.add ac last_c))
+                    (int_min (PrimInt63.sub NUM_ROWS 1)
+                             (PrimInt63.add ar (PrimInt63.sub rows 1))) in
+    extend_selection
+      (commit_doc ls "paste"
+         (doc_cells ls s2 (drop_keyed_in_rect a br (ls_edit_buf ls))
+            (drop_refs_in_rect a br (ls_parse_errs ls))))
+      br.
+
+(* The formula-bar text for one pasted value: a formula from the app's
+   own copy moved [dc] columns and [dr] rows, any other text as it
+   is. *)
+Definition moved_text (seed : Z) (a : CellRef) (t : PrimString.string)
+    (dc dr : int) : PrimString.string :=
+  match cell_of_text seed a t with
+  | Some (CForm e) => show_cell (CForm (offset_refs dc dr e))
+  | _ => t
+  end.
+
+(* Ctrl+C: the selection's text on the clipboard, remembered with the
+   selection's top-left cell so that pasting it moves its formulas. *)
+Definition do_copy (ls : loop_state) : itree imguiE unit :=
+  match selection_rect ls with
+  | None => Ret tt
+  | Some (tl, br) =>
+    let t := copy_text ls tl br in
+    clipboard_set t ;;
+    clip_origin_set t (cell_col_of tl) (cell_row_of tl)
+  end.
+
+(* Ctrl+V: a block of cells is written from the active cell on; one
+   value goes in the formula bar, and Enter commits it. *)
+Definition do_paste (ls : loop_state) : itree imguiE loop_state :=
+  t <- clipboard_get ;;
+  o <- clip_origin t ;;
+  let '(moved, (oc, orow)) := o in
+  match ls_selected ls with
+  | None => Ret ls
+  | Some a =>
+    let dc := PrimInt63.sub (cell_col_of a) oc in
+    let dr := PrimInt63.sub (cell_row_of a) orow in
+    if is_block t then Ret (paste_block ls a t moved dc dr)
+    else Ret (update_fbar ls (if moved then moved_text (ls_seed ls) a t dc dr
+                              else t))
+  end.
+
+(* Ctrl+X: copy, then clear the selection. *)
+Definition do_cut (ls : loop_state) : itree imguiE loop_state :=
+  do_copy ls ;;
+  Ret (do_clear_selection ls).
+
+Theorem tsv_field_quotes_tab :
+  tsv_field (PrimString.cat "a" (PrimString.cat tab_str "b"))
+  = PrimString.cat dquote_str
+      (PrimString.cat (PrimString.cat "a" (PrimString.cat tab_str "b"))
+                      dquote_str).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem is_block_smoke :
+  (is_block (PrimString.cat "1" (PrimString.cat tab_str "2")),
+   is_block "42", is_block (PrimString.cat "42" newline_str))
+  = (true, false, false).
+Proof. vm_compute. reflexivity. Qed.
 
 (* ----- Checks -------------------------------------------------------- *)
 

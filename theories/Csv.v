@@ -192,26 +192,33 @@ Definition csv_field_out (field : PrimString.string) (col row : int)
   else if PrimInt63.eqb (PrimString.length field) 0 then None
   else Some (cell_index (mkRef col row), plain_cell field).
 
-(* Scanner state.  [cc_next] is the next input index and [cc_out] the
-   write the last step finished, if any. *)
+(* Scanner state.  [cc_next] is the next input index, [cc_out] the
+   write the last step finished, if any, and [cc_maxc] the largest
+   column of a finished field. *)
 Record csv_cursor : Type := mkCsvCursor {
   cc_col   : int;
   cc_row   : int;
   cc_field : PrimString.string;
   cc_inq   : bool;
   cc_next  : int;
-  cc_out   : option (int * Cell)
+  cc_out   : option (int * Cell);
+  cc_maxc  : int
 }.
 
 Definition csv_start : csv_cursor :=
-  mkCsvCursor 0 0 ""%pstring false 0 None.
+  mkCsvCursor 0 0 ""%pstring false 0 None 0.
 
-(* Consume one character (two for a doubled quote) at [cc_next]. *)
+(* Consume one character (two for a doubled quote) at [cc_next].
+   Fields are separated by the character [delim], and [conv] turns a
+   finished field at a grid column and row into the write it makes. *)
 Definition csv_step (txt : PrimString.string) (len : int)
-    (ac ar : int) (cur : csv_cursor) : csv_cursor :=
+    (ac ar : int) (delim : int)
+    (conv : PrimString.string -> int -> int -> option (int * Cell))
+    (cur : csv_cursor) : csv_cursor :=
   let i := cc_next cur in
   let ch := char_to_int (PrimString.get txt i) in
   let i1 := PrimInt63.add i 1 in
+  let m := cc_maxc cur in
   if cc_inq cur then
     if PrimInt63.eqb ch 34 then
       if andb (PrimInt63.ltb i1 len)
@@ -221,29 +228,31 @@ Definition csv_step (txt : PrimString.string) (len : int)
            since a quote literal would extract unescaped. *)
         mkCsvCursor (cc_col cur) (cc_row cur)
           (PrimString.cat (cc_field cur) (PrimString.sub txt i 1)) true
-          (PrimInt63.add i 2) None
-      else mkCsvCursor (cc_col cur) (cc_row cur) (cc_field cur) false i1 None
+          (PrimInt63.add i 2) None m
+      else mkCsvCursor (cc_col cur) (cc_row cur) (cc_field cur) false i1 None m
     else mkCsvCursor (cc_col cur) (cc_row cur)
            (PrimString.cat (cc_field cur) (PrimString.sub txt i 1)) true i1
-           None
+           None m
   else
     if PrimInt63.eqb ch 34 then
-      mkCsvCursor (cc_col cur) (cc_row cur) (cc_field cur) true i1 None
-    else if PrimInt63.eqb ch 44 then
+      mkCsvCursor (cc_col cur) (cc_row cur) (cc_field cur) true i1 None m
+    else if PrimInt63.eqb ch delim then
       mkCsvCursor (PrimInt63.add (cc_col cur) 1) (cc_row cur) ""%pstring
         false i1
-        (csv_field_out (cc_field cur)
+        (conv (cc_field cur)
            (PrimInt63.add ac (cc_col cur)) (PrimInt63.add ar (cc_row cur)))
+        (int_max m (cc_col cur))
     else if PrimInt63.eqb ch 10 then
       mkCsvCursor 0 (PrimInt63.add (cc_row cur) 1) ""%pstring false i1
-        (csv_field_out (cc_field cur)
+        (conv (cc_field cur)
            (PrimInt63.add ac (cc_col cur)) (PrimInt63.add ar (cc_row cur)))
+        (int_max m (cc_col cur))
     else if PrimInt63.eqb ch 13 then
-      mkCsvCursor (cc_col cur) (cc_row cur) (cc_field cur) false i1 None
+      mkCsvCursor (cc_col cur) (cc_row cur) (cc_field cur) false i1 None m
     else
       mkCsvCursor (cc_col cur) (cc_row cur)
         (PrimString.cat (cc_field cur) (PrimString.sub txt i 1)) false i1
-        None.
+        None m.
 
 Definition apply_out (s : Sheet) (out : option (int * Cell)) : Sheet :=
   match out with
@@ -254,27 +263,38 @@ Definition apply_out (s : Sheet) (out : option (int * Cell)) : Sheet :=
 (* The scan loop: each step's finished field is written into the
    sheet.  The extraction runs it as a loop that writes in place. *)
 Fixpoint csv_run (fuel : nat) (txt : PrimString.string) (len ac ar : int)
+    (delim : int)
+    (conv : PrimString.string -> int -> int -> option (int * Cell))
     (s : Sheet) (cur : csv_cursor) : Sheet * csv_cursor :=
   match fuel with
   | O => (s, cur)
   | S fuel' =>
     if PrimInt63.leb len (cc_next cur) then (s, cur)
     else
-      let cur' := csv_step txt len ac ar cur in
-      csv_run fuel' txt len ac ar (apply_out s (cc_out cur')) cur'
+      let cur' := csv_step txt len ac ar delim conv cur in
+      csv_run fuel' txt len ac ar delim conv (apply_out s (cc_out cur')) cur'
   end.
 
 Crane Extract Inlined Constant csv_run =>
-  "::csv_helpers::run_impl(%a2, %a5, %a6, [&](csv_cursor _c) { return Csv::csv_step(%a1, %a2, %a3, %a4, std::move(_c)); })"
+  "::csv_helpers::run_impl(%a2, %a7, %a8, [&](csv_cursor _c) { return Csv::csv_step(%a1, %a2, %a3, %a4, %a5, %a6, std::move(_c)); })"
   From "csv_helpers.h".
+
+(* [txt] read into [s] with its first field at [anchor]: the sheet with
+   every field but the last written, and the final cursor. *)
+Definition delimited_run (delim : int)
+    (conv : PrimString.string -> int -> int -> option (int * Cell))
+    (txt : PrimString.string) (s : Sheet) (anchor : CellRef)
+  : Sheet * csv_cursor :=
+  let len := PrimString.length txt in
+  csv_run (S (nat_of_int len)) txt len (cell_col_of anchor)
+    (cell_row_of anchor) delim conv s csv_start.
 
 (* [txt] read into [s] with its first field at [anchor]. *)
 Definition csv_import (txt : PrimString.string) (s : Sheet)
     (anchor : CellRef) : Sheet :=
-  let len := PrimString.length txt in
   let ac := cell_col_of anchor in
   let ar := cell_row_of anchor in
-  let '(s', final) := csv_run (S (nat_of_int len)) txt len ac ar s csv_start in
+  let '(s', final) := delimited_run 44 csv_field_out txt s anchor in
   (* The last field, when the text does not end in a line break. *)
   apply_out s'
     (csv_field_out (cc_field final)
@@ -283,26 +303,33 @@ Definition csv_import (txt : PrimString.string) (s : Sheet)
 (* --- Scanner step theorems --------------------------------------- *)
 
 Theorem csv_step_comma_advances_column :
-  cc_col (csv_step ",x" 2 0 0 csv_start) = 1.
+  cc_col (csv_step ",x" 2 0 0 44 csv_field_out csv_start) = 1.
 Proof. reflexivity. Qed.
 
 Theorem csv_step_newline_advances_row :
-  let cur := csv_step (PrimString.cat newline_str "x") 2 0 0
-               (mkCsvCursor 4 0 "" false 0 None) in
-  cc_row cur = 1 /\ cc_col cur = 0.
-Proof. vm_compute. split; reflexivity. Qed.
+  let cur := csv_step (PrimString.cat newline_str "x") 2 0 0 44 csv_field_out
+               (mkCsvCursor 4 0 "" false 0 None 0) in
+  cc_row cur = 1 /\ cc_col cur = 0 /\ cc_maxc cur = 4.
+Proof. vm_compute. repeat split; reflexivity. Qed.
 
 Theorem csv_step_quote_opens :
-  cc_inq (csv_step (PrimString.cat dquote_str "x") 2 0 0 csv_start) = true.
+  cc_inq (csv_step (PrimString.cat dquote_str "x") 2 0 0 44 csv_field_out
+            csv_start) = true.
 Proof. vm_compute. reflexivity. Qed.
 
 Theorem csv_step_quoted_comma_accumulates :
-  cc_field (csv_step ",x" 2 0 0 (mkCsvCursor 0 0 "" true 0 None)) = ",".
+  cc_field (csv_step ",x" 2 0 0 44 csv_field_out
+              (mkCsvCursor 0 0 "" true 0 None 0)) = ",".
 Proof. vm_compute. reflexivity. Qed.
 
 (* A comma finishes the field at the anchor-relative position. *)
 Theorem csv_step_comma_finishes_field :
-  cc_out (csv_step ",x" 2 3%uint63 0
-            (mkCsvCursor 1%uint63 2%uint63 "TRUE" false 0 None))
+  cc_out (csv_step ",x" 2 3%uint63 0 44 csv_field_out
+            (mkCsvCursor 1%uint63 2%uint63 "TRUE" false 0 None 0))
   = Some (cell_index (mkRef 4%uint63 2%uint63), plain_cell "TRUE").
 Proof. reflexivity. Qed.
+
+(* A tab separates fields when it is the delimiter. *)
+Theorem csv_step_tab_delimiter :
+  cc_col (csv_step (PrimString.make 1 9) 1 0 0 9 csv_field_out csv_start) = 1.
+Proof. vm_compute. reflexivity. Qed.

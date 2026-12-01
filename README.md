@@ -72,6 +72,13 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   Enter to commit and move down.  Arrows, Home / End, PageUp /
   PageDown and Tab move the selection while no text field has the
   keyboard; Ctrl+arrow jumps to the next filled cell.
+* Shift+click, a drag, or Shift with an arrow, PageUp / PageDown, Home
+  or End selects a range from the active cell; Ctrl+Space,
+  Shift+Space and Ctrl+Shift+Space select the column, the row and the
+  whole grid.  Delete clears the selection, the Edit menu fills it
+  down or right and paints the active cell's format across it, Ctrl+B
+  turns bold on or off across it, and the Data menu sorts its rows by
+  the active cell's column.
 * Plain input is classified: `42` is an integer, `2.5` and `1e3`
   floats, `2026-06-04` a date, `TRUE` / `FALSE` booleans, and anything
   else text.  Input starting with `=` is a formula.
@@ -98,8 +105,10 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   reference to a deleted cell becomes `#REF!`.
 * Ctrl+Z / Ctrl+Y undo and redo (100 levels), including row and
   column edits, merges, validation rules and column widths.
-* Ctrl+C copies the selected cell's source; Ctrl+V puts the clipboard
-  in the formula bar.
+* Ctrl+C copies the selection as tab-separated cell sources, and
+  Ctrl+X copies it and clears it.  Ctrl+V pastes a block of cells from
+  the active cell on, moving the references of formulas copied in this
+  window as a copy does, and puts a single value in the formula bar.
 * Ctrl+S saves the document; Ctrl+O reopens it from disk, asking
   first when there are unsaved changes.  A dirty workbook is written
   to `<file>.autosave` every 30 seconds and offered for recovery on

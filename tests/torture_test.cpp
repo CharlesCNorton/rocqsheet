@@ -1357,6 +1357,34 @@ void test_range_ops() {
         !Formatting::lookup_format(plain.ls_formats, S::CellRef{0, 0}).fmt_bold);
 }
 
+// A copied range is tab-separated text, and pasting the app's own copy
+// moves its formulas.
+void test_clipboard_blocks() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "1");
+  ls = Edit::commit_to(ls, S::CellRef{1, 0}, "=A1*2");
+  ls = Edit::commit_to(ls, S::CellRef{0, 1}, "a\tb");
+  ls = Edit::commit_to(ls, S::CellRef{1, 1}, "x");
+  const std::string txt =
+      RangeOps::copy_text(ls, S::CellRef{0, 0}, S::CellRef{1, 1});
+  check("clip/tsv", txt.rfind("1\t=A1*2\n", 0) == 0 && txt.back() == '\n');
+  check("clip/block", RangeOps::is_block(txt) && !RangeOps::is_block("42") &&
+                          !RangeOps::is_block("42\n"));
+  auto at = State::select_cell(ls, S::CellRef{2, 3});
+  auto moved = RangeOps::paste_block(at, S::CellRef{2, 3}, txt, true, 2, 3);
+  check("clip/paste moves formula", src_at(moved, 3, 3) == "=C4*2");
+  check("clip/paste quoted tab", src_at(moved, 2, 4) == src_at(ls, 0, 1));
+  check("clip/paste text", src_at(moved, 3, 4) == "x");
+  auto rect = State::selection_rect(moved);
+  check("clip/paste selects block",
+        rect.has_value() && rect->second.ref_col == 3 &&
+            rect->second.ref_row == 4);
+  auto foreign = RangeOps::paste_block(at, S::CellRef{2, 3}, txt, false, 0, 0);
+  check("clip/paste foreign text", src_at(foreign, 3, 3) == "=A1*2");
+  check("clip/moved value",
+        RangeOps::moved_text(0, S::CellRef{1, 2}, "=A1*2", 0, 2) == "=A3*2");
+}
+
 }  // namespace
 
 int main() {
@@ -1397,6 +1425,7 @@ int main() {
   test_exports();
   test_range_selection();
   test_range_ops();
+  test_clipboard_blocks();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

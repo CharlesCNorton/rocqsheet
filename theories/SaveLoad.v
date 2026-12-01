@@ -1161,14 +1161,3 @@ Definition render_modals (ls : loop_state) : itree imguiE loop_state :=
         Ret (set_dirty ls1b false)
    else Ret ls1b).
 
-Definition do_copy (ls : loop_state) : itree imguiE unit :=
-  match ls_selected ls with
-  | None => Ret tt
-  | Some r =>
-    clipboard_set (fbar_for_cell (ls_edit_buf ls) (ls_sheet ls) r)
-  end.
-
-(* Paste puts the clipboard text in the formula bar; Enter commits it. *)
-Definition do_paste (ls : loop_state) : itree imguiE loop_state :=
-  s <- clipboard_get ;;
-  Ret (update_fbar ls s).
