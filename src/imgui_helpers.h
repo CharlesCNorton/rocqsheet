@@ -216,6 +216,119 @@ inline std::pair<bool, std::pair<int64_t, int64_t>> table_column_resized() {
 }
 
 inline void table_headers_row() { ImGui::TableHeadersRow(); }
+
+// ----- Column filters -----------------------------------------------------
+// A header button asks for column [g_filter_pending]'s filter popup;
+// the popup opens at the window's level, where [filter_popup] runs,
+// and stays on column [g_filter_col] until it closes.
+
+inline int64_t g_filter_pending = -1;
+inline int64_t g_filter_col = -1;
+
+inline void table_headers_begin() {
+  ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+  ImGui::TableSetColumnIndex(0);
+  ImGui::TableHeader("");
+}
+
+// The header of grid column [col] in the current table column: its
+// label, and at the right a small triangle button for its filter,
+// bright when the column is filtered.
+inline void table_header_filter(const std::string& label, int64_t col,
+                                bool active) {
+  ImGui::TableHeader(label.c_str());
+  const ImVec2 mn = ImGui::GetItemRectMin();
+  const ImVec2 mx = ImGui::GetItemRectMax();
+  const float s = std::min(ImGui::GetFontSize() * 0.75f, mx.y - mn.y);
+  const ImVec2 at{mx.x - s - 2.0f * size_scale(), mn.y + (mx.y - mn.y - s) / 2};
+  ImGui::SetCursorScreenPos(at);
+  ImGui::PushID(static_cast<int>(col));
+  if (ImGui::InvisibleButton("##filter", ImVec2(s, s))) g_filter_pending = col;
+  const bool hovered = ImGui::IsItemHovered();
+  ImGui::PopID();
+  const ImU32 colour = active ? IM_COL32(255, 200, 60, 255)
+                     : hovered ? IM_COL32(230, 230, 230, 255)
+                               : IM_COL32(140, 140, 140, 255);
+  ImGui::GetWindowDrawList()->AddTriangleFilled(
+      {at.x, at.y + s * 0.25f}, {at.x + s, at.y + s * 0.25f},
+      {at.x + s / 2, at.y + s * 0.8f}, colour);
+}
+
+inline std::pair<bool, int64_t> filter_column() {
+  if (g_filter_pending >= 0) return {true, g_filter_pending};
+  return {g_filter_col >= 0, g_filter_col < 0 ? 0 : g_filter_col};
+}
+
+// The texts of [s], each ended by byte 31.
+inline std::vector<std::string> split_unit(const std::string& s) {
+  std::vector<std::string> out;
+  size_t at = 0;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] != '\x1f') continue;
+    out.push_back(s.substr(at, i - at));
+    at = i + 1;
+  }
+  return out;
+}
+
+// The filter popup over a column's distinct texts [values], each
+// ticked unless [hidden] holds it, both lists with each text ended by
+// byte 31.  Returns (true, the unticked texts in that form) on the
+// frame Apply is clicked, (true, "") when Clear is, (false, "")
+// otherwise.
+inline std::pair<bool, std::string> filter_popup(const std::string& values,
+                                                 const std::string& hidden) {
+  static std::vector<std::string> vals;
+  static std::vector<char> shown;
+  const char* id = "Column Filter";
+  if (g_filter_pending >= 0) {
+    g_filter_col = g_filter_pending;
+    g_filter_pending = -1;
+    vals = split_unit(values);
+    const std::vector<std::string> hid = split_unit(hidden);
+    shown.assign(vals.size(), 1);
+    for (size_t i = 0; i < vals.size(); ++i)
+      if (std::find(hid.begin(), hid.end(), vals[i]) != hid.end()) shown[i] = 0;
+    ImGui::OpenPopup(id);
+  }
+  bool applied = false;
+  std::string out;
+  if (ImGui::BeginPopup(id)) {
+    const float k = size_scale();
+    ImGui::TextUnformatted("Show the rows whose cell shows:");
+    bool all = std::all_of(shown.begin(), shown.end(), [](char c) { return c; });
+    if (ImGui::Checkbox("(all)", &all)) std::fill(shown.begin(), shown.end(), all);
+    ImGui::BeginChild("values", ImVec2(220.0f * k, 200.0f * k),
+                      ImGuiChildFlags_Borders);
+    for (size_t i = 0; i < vals.size(); ++i) {
+      bool on = shown[i] != 0;
+      ImGui::PushID(static_cast<int>(i));
+      if (ImGui::Checkbox(vals[i].empty() ? "(empty)" : vals[i].c_str(), &on))
+        shown[i] = on;
+      ImGui::PopID();
+    }
+    ImGui::EndChild();
+    if (ImGui::Button("Apply")) {
+      applied = true;
+      for (size_t i = 0; i < vals.size(); ++i) {
+        if (shown[i]) continue;
+        out += vals[i];
+        out += '\x1f';
+      }
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Clear")) {
+      applied = true;
+      out.clear();
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+  } else {
+    g_filter_col = -1;
+  }
+  return {applied, out};
+}
 inline void table_next_row() { ImGui::TableNextRow(); }
 inline void table_set_column_index(int64_t i) {
   ImGui::TableSetColumnIndex(static_cast<int>(i));

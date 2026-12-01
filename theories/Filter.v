@@ -1,5 +1,12 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
+(* Filters: hidden cells, which evaluate as empty, and the column
+   filters the grid applies, which hide the rows whose cell in a
+   filtered column shows one of the texts that column's filter
+   hides. *)
+From Corelib Require Import PrimString PrimInt63.
 From Stdlib Require Import List Bool BinInt.
+From Stdlib.Numbers.Cyclic.Int63 Require Import Uint63.
+From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Rocqsheet Require Import Rocqsheet.
 Import ListNotations.
 Import Rocqsheet.
@@ -82,3 +89,102 @@ Proof.
     + simpl in Hnh. rewrite E in Hnh. discriminate.
     + simpl. rewrite E. apply IH. simpl in Hnh. rewrite E in Hnh. exact Hnh.
 Qed.
+
+(* ----- Column filters --------------------------------------------- *)
+
+Local Open Scope pstring_scope.
+
+(* Each filtered column with the texts its filter hides. *)
+Definition ColumnFilters : Type := list (int * list PrimString.string).
+
+Definition text_eqb (a b : PrimString.string) : bool :=
+  match PrimString.compare a b with Eq => true | _ => false end.
+
+Fixpoint mem_text (t : PrimString.string) (ts : list PrimString.string) : bool :=
+  match ts with
+  | nil => false
+  | x :: rest => if text_eqb t x then true else mem_text t rest
+  end.
+
+(* The texts column [c]'s filter hides; none when it has no filter. *)
+Fixpoint hidden_of (fs : ColumnFilters) (c : int) : list PrimString.string :=
+  match fs with
+  | nil => nil
+  | (c', h) :: rest => if PrimInt63.eqb c c' then h else hidden_of rest c
+  end.
+
+Fixpoint drop_filter (fs : ColumnFilters) (c : int) : ColumnFilters :=
+  match fs with
+  | nil => nil
+  | (c', h) :: rest =>
+    if PrimInt63.eqb c c' then drop_filter rest c else (c', h) :: drop_filter rest c
+  end.
+
+(* The filters with column [c]'s hiding [h]; hiding nothing removes the
+   column's filter. *)
+Definition set_filter (fs : ColumnFilters) (c : int) (h : list PrimString.string)
+  : ColumnFilters :=
+  match h with
+  | nil => drop_filter fs c
+  | _ => (c, h) :: drop_filter fs c
+  end.
+
+Definition filtered (fs : ColumnFilters) (c : int) : bool :=
+  match hidden_of fs c with nil => false | _ => true end.
+
+(* [t] put into the ascending list [ts] unless it is there already. *)
+Fixpoint insert_text (t : PrimString.string) (ts : list PrimString.string)
+  : list PrimString.string :=
+  match ts with
+  | nil => [t]
+  | x :: rest =>
+    match PrimString.compare t x with
+    | Eq => ts
+    | Lt => t :: ts
+    | Gt => x :: insert_text t rest
+    end
+  end.
+
+(* The texts, each ended by the unit separator, byte 31: the form the
+   filter popup takes them in. *)
+Definition unit_sep : PrimString.string := PrimString.make 1 31.
+
+Fixpoint join_texts (ts : list PrimString.string) : PrimString.string :=
+  match ts with
+  | nil => ""
+  | t :: rest => PrimString.cat t (PrimString.cat unit_sep (join_texts rest))
+  end.
+
+Fixpoint split_from (s : PrimString.string) (len start i : int) (fuel : nat)
+  : list PrimString.string :=
+  match fuel with
+  | O => nil
+  | S fuel' =>
+    if PrimInt63.leb len i then nil
+    else if PrimInt63.eqb (PrimString.get s i) 31
+    then PrimString.sub s start (PrimInt63.sub i start)
+           :: split_from s len (PrimInt63.add i 1) (PrimInt63.add i 1) fuel'
+    else split_from s len start (PrimInt63.add i 1) fuel'
+  end.
+
+(* The texts [join_texts] joined. *)
+Definition split_texts (s : PrimString.string) : list PrimString.string :=
+  let len := PrimString.length s in
+  split_from s len 0 0 (S (Z.to_nat (Uint63.to_Z len))).
+
+Theorem set_filter_hides : forall fs c t ts,
+  hidden_of (set_filter fs c (t :: ts)) c = t :: ts.
+Proof.
+  intros. simpl. rewrite Uint63.eqb_refl. reflexivity.
+Qed.
+
+Lemma split_join_smoke :
+  split_texts (join_texts ["a"; ""; "b c"]) = ["a"; ""; "b c"]
+  /\ split_texts (join_texts [""]) = [""]
+  /\ split_texts (join_texts []) = [].
+Proof. vm_compute. repeat split; reflexivity. Qed.
+
+Lemma insert_text_smoke :
+  insert_text "b" (insert_text "c" (insert_text "a" (insert_text "b" [])))
+  = ["a"; "b"; "c"].
+Proof. vm_compute. reflexivity. Qed.

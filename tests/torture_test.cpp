@@ -1834,6 +1834,35 @@ void test_comments() {
         thread(Edit::do_delete_comments(ls), 1, 1).empty());
 }
 
+// A column filter hides the rows whose cell in the column shows a
+// hidden text; the filter popup lists the column's distinct texts in
+// order; switching sheets clears the filters.
+void test_column_filters() {
+  auto ls = empty_book();
+  const char* texts[] = {"x", "y", "x", "z"};
+  for (int64_t r = 0; r < 4; ++r)
+    ls = Edit::commit_to(ls, S::CellRef{0, r}, texts[r]);
+  ls = Edit::commit_to(ls, S::CellRef{1, 5}, "1");
+  std::vector<std::string> vals;
+  list_helpers::list_to_vec(Render::column_values(ls, 0), vals);
+  check("filter/values", vals == std::vector<std::string>{"", "x", "y", "z"});
+  auto hide = List<std::string>::cons("x", List<std::string>::nil());
+  auto filtered = State::set_filters(ls, Filter::set_filter(ls.ls_filters, 0, hide));
+  std::vector<unsigned int> rows;
+  list_helpers::list_to_vec(Render::visible_rows(filtered, 200), rows);
+  check("filter/rows",
+        rows.size() == 198 && rows[0] == 1 && rows[1] == 3 && rows[2] == 4);
+  check("filter/marked", Filter::filtered(filtered.ls_filters, 0) &&
+                             !Filter::filtered(filtered.ls_filters, 1));
+  std::vector<unsigned int> all;
+  list_helpers::list_to_vec(Render::visible_rows(ls, 200), all);
+  check("filter/none", all.size() == 200);
+  check("filter/cleared by a sheet switch",
+        !Filter::filtered(Edit::switch_to_sheet(filtered, 3).ls_filters, 0));
+  check("filter/split", imgui_helpers::split_unit("a\x1f\x1f" "b\x1f") ==
+                            std::vector<std::string>{"a", "", "b"});
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -1984,6 +2013,7 @@ int main() {
   test_new_chart();
   test_print_preview();
   test_comments();
+  test_column_filters();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

@@ -63,6 +63,7 @@ Definition restore (ls : loop_state) (d : undo_entry)
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ue_named_ranges d;
      ls_comments := ue_comments d;
+     ls_filters := ls_filters ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;
@@ -307,7 +308,8 @@ Definition lookup_sheet_or_new
   end.
 
 (* Make sheet [new_idx] the active one.  The selection, the pending
-   input and the undo history belong to the sheet being left. *)
+   input, the undo history and the column filters belong to the sheet
+   being left. *)
 Definition switch_to_sheet (ls : loop_state) (new_idx : int) : loop_state :=
   if PrimInt63.eqb new_idx (ls_active ls) then ls
   else
@@ -336,6 +338,7 @@ Definition switch_to_sheet (ls : loop_state) (new_idx : int) : loop_state :=
        ls_freeze := ls_freeze ls;
        ls_named_ranges := ls_named_ranges ls;
        ls_comments := ls_comments ls;
+       ls_filters := nil;
        ls_sel_extent := None;
        ls_dirty := ls_dirty ls;
        ls_path := ls_path ls;
@@ -470,6 +473,7 @@ Definition do_move_sheet (ls : loop_state) (from to : int) : loop_state :=
        ls_freeze := ls_freeze ls;
        ls_named_ranges := ls_named_ranges ls;
        ls_comments := ls_comments ls;
+       ls_filters := ls_filters ls;
        ls_sel_extent := ls_sel_extent ls;
        ls_dirty := true;
        ls_path := ls_path ls;
@@ -835,6 +839,7 @@ Definition set_freeze (ls : loop_state) (fz : int * int) : loop_state :=
      ls_freeze := fz;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;
@@ -881,6 +886,7 @@ Definition do_reseed (ls : loop_state) : loop_state :=
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;

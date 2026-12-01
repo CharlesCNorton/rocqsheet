@@ -246,7 +246,23 @@ Inductive imguiE : Type -> Type :=
   (* The Comment dialog: the cell's thread as text, above a field for a
      new comment.  (true, text) on the frame Add or Reply is clicked,
      (false, _) otherwise. *)
-  | EModalComment     : PrimString.string -> imguiE (bool * PrimString.string).
+  | EModalComment     : PrimString.string -> imguiE (bool * PrimString.string)
+  (* The grid's header row, begun with the row-number column's empty
+     header. *)
+  | ETableHeadersBegin : imguiE unit
+  (* The header of grid column [col], in the current table column:
+     the label and a filter button, marked when the column is
+     filtered. *)
+  | ETableHeaderFilter : PrimString.string -> int -> bool -> imguiE unit
+  (* The column whose filter popup is open or was just asked for:
+     (true, column), or (false, _) when none. *)
+  | EFilterColumn     : imguiE (bool * int)
+  (* The filter popup over the column's distinct texts and the texts
+     its filter hides, each text ended by byte 31: (true, hidden) on
+     the frame Apply or Clear is clicked, with the texts to hide in the
+     same form, (false, _) otherwise. *)
+  | EFilterPopup      : PrimString.string -> PrimString.string ->
+                        imguiE (bool * PrimString.string).
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -428,6 +444,14 @@ Definition time_now : itree imguiE Z := trigger ETimeNow.
 Definition comment_mark : itree imguiE unit := trigger ECommentMark.
 Definition modal_comment (thread : PrimString.string)
   : itree imguiE (bool * PrimString.string) := trigger (EModalComment thread).
+Definition table_headers_begin : itree imguiE unit := trigger ETableHeadersBegin.
+Definition table_header_filter (label : PrimString.string) (col : int)
+    (active : bool) : itree imguiE unit :=
+  trigger (ETableHeaderFilter label col active).
+Definition filter_column : itree imguiE (bool * int) := trigger EFilterColumn.
+Definition filter_popup (values hidden : PrimString.string)
+  : itree imguiE (bool * PrimString.string) :=
+  trigger (EFilterPopup values hidden).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -529,7 +553,11 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::user_name()"
     "imgui_helpers::time_now()"
     "imgui_helpers::comment_mark()"
-    "modal_helpers::comment(%a0)" ]
+    "modal_helpers::comment(%a0)"
+    "imgui_helpers::table_headers_begin()"
+    "imgui_helpers::table_header_filter(%a0, %a1, %a2)"
+    "imgui_helpers::filter_column()"
+    "imgui_helpers::filter_popup(%a0, %a1)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -712,3 +740,11 @@ Crane Extract Inlined Constant comment_mark =>
   "imgui_helpers::comment_mark()" From "imgui_helpers.h".
 Crane Extract Inlined Constant modal_comment =>
   "modal_helpers::comment(%a0)" From "modal_helpers.h".
+Crane Extract Inlined Constant table_headers_begin =>
+  "imgui_helpers::table_headers_begin()" From "imgui_helpers.h".
+Crane Extract Inlined Constant table_header_filter =>
+  "imgui_helpers::table_header_filter(%a0, %a1, %a2)" From "imgui_helpers.h".
+Crane Extract Inlined Constant filter_column =>
+  "imgui_helpers::filter_column()" From "imgui_helpers.h".
+Crane Extract Inlined Constant filter_popup =>
+  "imgui_helpers::filter_popup(%a0, %a1)" From "imgui_helpers.h".

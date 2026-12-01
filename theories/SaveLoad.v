@@ -604,6 +604,7 @@ Definition with_seed (ls : loop_state) (seed : Z) : loop_state :=
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
@@ -1018,6 +1019,7 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
        ls_freeze := (0, 0);
        ls_named_ranges := nil;
        ls_comments := nil;
+       ls_filters := nil;
        ls_sel_extent := None;
        ls_dirty := false;
        ls_path := path;
@@ -1045,6 +1047,7 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
      ls_freeze := ls_freeze l;
      ls_named_ranges := ls_named_ranges l;
      ls_comments := ls_comments l;
+     ls_filters := ls_filters l;
      ls_sel_extent := None;
      ls_dirty := false;
      ls_path := path;

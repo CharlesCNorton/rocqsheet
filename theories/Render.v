@@ -19,6 +19,7 @@ From Rocqsheet Require Import Csv.
 From Rocqsheet Require Import Functions.
 From Rocqsheet Require Import ErrorWhy.
 From Rocqsheet Require Import Comments.
+From Rocqsheet Require Import Filter.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -66,21 +67,23 @@ Fixpoint render_cells_in_row
     render_cells_in_row ls' r (S c) count'
   end.
 
-Fixpoint render_rows_in_range
-    (ls : loop_state) (start : nat) (count : nat) (num_cols : nat)
+(* The rows [rows] of the grid, in order, each with its row number. *)
+Fixpoint render_row_list
+    (ls : loop_state) (rows : list nat) (num_cols : nat)
   : itree imguiE loop_state :=
-  match count with
-  | O => Ret ls
-  | S count' =>
+  match rows with
+  | nil => Ret ls
+  | r :: rest =>
     imgui_table_next_row ;;
     imgui_table_set_column_index 0 ;;
-    imgui_text (string_of_nat (S start)) ;;
-    ls' <- render_cells_in_row ls start 0 num_cols ;;
-    render_rows_in_range ls' (S start) count' num_cols
+    imgui_text (string_of_nat (S r)) ;;
+    ls' <- render_cells_in_row ls r 0 num_cols ;;
+    render_row_list ls' rest num_cols
   end.
 
+(* The rows the clipper asks for, out of the shown rows [vis]. *)
 Fixpoint clipper_loop
-    (fuel : nat) (ls : loop_state) (num_cols : nat)
+    (fuel : nat) (ls : loop_state) (num_cols : nat) (vis : list nat)
   : itree imguiE loop_state :=
   match fuel with
   | O => Ret ls
@@ -91,11 +94,80 @@ Fixpoint clipper_loop
       end_i <- imgui_clipper_get_end ;;
       let count := nat_of_int (PrimInt63.sub end_i start_i) in
       let s_idx := nat_of_int start_i in
-      ls' <- render_rows_in_range ls s_idx count num_cols ;;
-      clipper_loop fuel' ls' num_cols
+      ls' <- render_row_list ls (firstn count (skipn s_idx vis)) num_cols ;;
+      clipper_loop fuel' ls' num_cols vis
     else
       Ret ls
   end.
+
+(* ----- Column filters ----------------------------------------------- *)
+
+(* What cell (c, r) shows. *)
+Definition shown_at (ls : loop_state) (c : int) (r : nat) : PrimString.string :=
+  fst (cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
+                    (ls_formats ls) (mkRef c (int_of_nat r))).
+
+(* Whether row [r] passes every filter of [fs]. *)
+Fixpoint row_passes (ls : loop_state) (fs : ColumnFilters) (r : nat) : bool :=
+  match fs with
+  | nil => true
+  | (c, h) :: rest =>
+    if mem_text (shown_at ls c r) h then false else row_passes ls rest r
+  end.
+
+(* The rows from [r] on, [count] of them, that pass the filters [fs]. *)
+Fixpoint passing_rows (ls : loop_state) (fs : ColumnFilters) (r count : nat)
+  : list nat :=
+  match count with
+  | O => nil
+  | S count' =>
+    if row_passes ls fs r then r :: passing_rows ls fs (S r) count'
+    else passing_rows ls fs (S r) count'
+  end.
+
+(* The rows the grid shows: with no filters every one, else those that
+   pass them all. *)
+Definition visible_rows (ls : loop_state) (count : nat) : list nat :=
+  passing_rows ls (ls_filters ls) 0 count.
+
+(* The distinct texts column [c] shows down to the last used row, in
+   ascending order. *)
+Fixpoint column_texts (ls : loop_state) (c : int) (r count : nat)
+    (acc : list PrimString.string) : list PrimString.string :=
+  match count with
+  | O => acc
+  | S count' =>
+    column_texts ls c (S r) count' (insert_text (shown_at ls c r) acc)
+  end.
+
+Definition column_values (ls : loop_state) (c : int) : list PrimString.string :=
+  let '(rows, _) := used_extent (ls_sheet ls) in
+  column_texts ls c 0 (nat_of_int rows) nil.
+
+(* The header row: each column's letter with its filter button. *)
+Fixpoint header_cells (ls : loop_state) (c count : nat) : itree imguiE unit :=
+  match count with
+  | O => Ret tt
+  | S count' =>
+    imgui_table_set_column_index (int_of_nat (S c)) ;;
+    table_header_filter (col_label_nat c) (int_of_nat c)
+      (filtered (ls_filters ls) (int_of_nat c)) ;;
+    header_cells ls (S c) count'
+  end.
+
+(* The filter popup of the column whose button was pressed: its
+   distinct texts, ticked unless the filter hides them; Apply makes
+   the unticked ones the filter, Clear removes it. *)
+Definition render_filter_popup (ls : loop_state) : itree imguiE loop_state :=
+  fc <- filter_column ;;
+  let '(open_, c) := fc in
+  if open_ then
+    r <- filter_popup (join_texts (column_values ls c))
+                      (join_texts (hidden_of (ls_filters ls) c)) ;;
+    let '(applied, hid) := r in
+    Ret (if applied then set_filters ls (set_filter (ls_filters ls) c (split_texts hid))
+         else ls)
+  else Ret ls.
 
 (* Scale a column's base width by ls_zoom%, clamped so the grid
    stays usable even at extreme zoom levels and width overrides. *)
@@ -290,9 +362,11 @@ Definition render_grid (ls : loop_state) : itree imguiE loop_state :=
       (PrimInt63.add 1 (snd (ls_freeze ls))) ;;
     imgui_table_setup_column "" 32 ;;
     setup_columns ls num_cols_nat ;;
-    imgui_table_headers_row ;;
-    imgui_clipper_begin (int_of_nat num_rows_nat) ;;
-    ls' <- clipper_loop 8 ls num_cols_nat ;;
+    table_headers_begin ;;
+    header_cells ls 0 num_cols_nat ;;
+    let vis := visible_rows ls num_rows_nat in
+    imgui_clipper_begin (int_of_nat (List.length vis)) ;;
+    ls' <- clipper_loop 8 ls num_cols_nat vis ;;
     imgui_clipper_end ;;
     rz <- imgui_table_column_resized ;;
     imgui_end_table ;;

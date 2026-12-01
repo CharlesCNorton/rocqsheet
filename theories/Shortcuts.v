@@ -208,6 +208,7 @@ Definition set_view (ls : loop_state) (show : bool) (zoom : Z) (auto : bool)
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;

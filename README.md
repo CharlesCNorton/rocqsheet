@@ -109,6 +109,11 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   shows one of these markers explains it; for `#ERR` the tooltip
   follows the failure through the cells and ranges the formula reads to
   the part that fails, such as `#ERR: via A1, division by zero in 1/0`.
+* The triangle at the right of a column header opens the column's
+  filter: a list of the texts the column shows, each ticked to show
+  the rows holding it.  Apply hides the rows of the unticked texts and
+  marks the triangle; Clear removes the filter.  Filters belong to the
+  view and end when another sheet is chosen or a file is opened.
 * Shift+F2, or the Edit menu's Comment, shows the active cell's
   comments and adds one, signed with the user's name and the time; a
   red corner marks a commented cell, hovering it shows the thread, and

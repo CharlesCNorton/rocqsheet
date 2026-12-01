@@ -18,6 +18,7 @@ From Rocqsheet Require Import Charts.
 From Rocqsheet Require Import Merges.
 From Rocqsheet Require Import Validation.
 From Rocqsheet Require Import Comments.
+From Rocqsheet Require Import Filter.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -670,6 +671,10 @@ Record loop_state : Type := mkLoop {
   ls_named_ranges : list (PrimString.string * CellRef);
   (* The comment threads of the cells that have any. *)
   ls_comments : CommentMap;
+  (* The column filters of the grid's view: rows whose cell in a
+     filtered column shows a text its filter hides are not drawn.  A
+     view setting, outside the undo history and the save file. *)
+  ls_filters : ColumnFilters;
   (* The far corner of a range selection: [Some e] selects the
      rectangle between the active cell [ls_selected] and [e], and
      [None] the active cell alone.  Shift+click, a drag and
@@ -803,6 +808,7 @@ Definition initial_loop_state : loop_state :=
      ls_freeze := (0, 0);
      ls_named_ranges := nil;
      ls_comments := nil;
+     ls_filters := nil;
      ls_sel_extent := None;
      ls_dirty := false;
      ls_path := default_doc_path;
@@ -955,6 +961,7 @@ Definition select_cell (ls : loop_state) (r : CellRef) : loop_state :=
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
      ls_sel_extent := None;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
@@ -1021,6 +1028,7 @@ Definition with_extent (ls : loop_state) (e : option CellRef) : loop_state :=
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
      ls_sel_extent := e;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
@@ -1130,6 +1138,7 @@ Definition do_rename_sheet (ls : loop_state) (name : PrimString.string)
        ls_freeze := ls_freeze ls;
        ls_named_ranges := ls_named_ranges ls;
        ls_comments := ls_comments ls;
+       ls_filters := ls_filters ls;
        ls_sel_extent := ls_sel_extent ls;
        ls_dirty := true;
        ls_path := ls_path ls;
@@ -1160,6 +1169,7 @@ Definition set_dirty (ls : loop_state) (d : bool) : loop_state :=
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := d;
      ls_path := ls_path ls;
@@ -1189,6 +1199,7 @@ Definition set_path (ls : loop_state) (p : PrimString.string) : loop_state :=
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := p;
@@ -1217,6 +1228,37 @@ Definition update_fbar (ls : loop_state) (s : PrimString.string) : loop_state :=
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
      ls_comments := ls_comments ls;
+     ls_filters := ls_filters ls;
+     ls_sel_extent := ls_sel_extent ls;
+     ls_dirty := ls_dirty ls;
+     ls_path := ls_path ls;
+     ls_rev := ls_rev ls |}.
+
+(* [ls] with the column filters replaced. *)
+Definition set_filters (ls : loop_state) (fs : ColumnFilters) : loop_state :=
+  {| ls_sheet := ls_sheet ls;
+     ls_selected := ls_selected ls;
+     ls_fbar_text := ls_fbar_text ls;
+     ls_edit_buf := ls_edit_buf ls;
+     ls_parse_errs := ls_parse_errs ls;
+     ls_undo := ls_undo ls;
+     ls_redo := ls_redo ls;
+     ls_formats := ls_formats ls;
+     ls_other_sheets := ls_other_sheets ls;
+     ls_active := ls_active ls;
+     ls_charts := ls_charts ls;
+     ls_merges := ls_merges ls;
+     ls_sheet_names := ls_sheet_names ls;
+     ls_show_formulas := ls_show_formulas ls;
+     ls_zoom := ls_zoom ls;
+     ls_auto_recalc := ls_auto_recalc ls;
+     ls_seed := ls_seed ls;
+     ls_validation := ls_validation ls;
+     ls_col_widths := ls_col_widths ls;
+     ls_freeze := ls_freeze ls;
+     ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
+     ls_filters := fs;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
