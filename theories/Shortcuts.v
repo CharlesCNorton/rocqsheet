@@ -275,6 +275,10 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
      applies the committed pair. *)
   h <- ctrl_key_pressed "h" ;;
   (if h then modal_open "Find / Replace" else Ret tt) ;;
+  (* Shift+F3 opens the Insert Function dialog, from the grid or while
+     typing in the formula bar. *)
+  f3 <- shift_key_pressed "F3" ;;
+  (if f3 then modal_open "Insert Function" else Ret tt) ;;
   p <- ctrl_key_pressed "p" ;;
   ls13 <- (if p then do_pdf_export ls11 else Ret ls11) ;;
   shift_s <- ctrl_shift_key_pressed "s" ;;

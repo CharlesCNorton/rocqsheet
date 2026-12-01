@@ -95,6 +95,10 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   `NOW`, `RAND`, `RANDBETWEEN` and the `TO_INT` / `TO_FLOAT` /
   `TO_STR` / `TO_BOOL` / `TO_DATE` conversions.  Cell refs are
   `<column><1-based row>` with columns `A..IZ` over rows `1..200`.
+* Shift+F3, or the Edit menu's Insert Function, lists every function
+  with its arguments, a description and an example, narrowed by a
+  search field; choosing one opens a call of it at the formula bar's
+  cursor.
 * `#PARSE` marks input that did not commit (a malformed formula, or
   text the cell's validation rule refuses); the cell keeps its
   previous value and the formula bar shows the input.  `#ERR` marks a

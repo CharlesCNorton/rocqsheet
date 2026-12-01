@@ -6,6 +6,7 @@
 #ifndef INCLUDED_IMGUI_HELPERS
 #define INCLUDED_IMGUI_HELPERS
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -363,6 +364,49 @@ inline std::pair<std::string, bool> input_text(const std::string& id,
   return {std::move(out), enter};
 }
 
+// ----- Formula bar ------------------------------------------------------
+// The formula bar's text field remembers where its cursor was and in
+// which text, and takes the keyboard, with its cursor where the app
+// asks, after a [fbar_focus].
+
+inline std::string g_fbar_cursor_text;
+inline int64_t g_fbar_cursor = 0;
+inline int64_t g_fbar_focus_at = -1;
+
+inline int fbar_callback(ImGuiInputTextCallbackData* d) {
+  if (g_fbar_focus_at >= 0) {
+    const int p = static_cast<int>(
+        std::min<int64_t>(g_fbar_focus_at, d->BufTextLen));
+    d->CursorPos = d->SelectionStart = d->SelectionEnd = p;
+    g_fbar_focus_at = -1;
+  }
+  g_fbar_cursor = d->CursorPos;
+  g_fbar_cursor_text.assign(d->Buf, static_cast<size_t>(d->BufTextLen));
+  return 0;
+}
+
+// (the text after this frame, whether Enter was pressed this frame).
+inline std::pair<std::string, bool> fbar_input(const std::string& cur) {
+  static std::string buf;
+  buf = cur;
+  buf.resize(buf.size() + 256);  // headroom for typing
+  if (g_fbar_focus_at >= 0) ImGui::SetKeyboardFocusHere();
+  const bool enter = ImGui::InputText(
+      "##fbar", buf.data(), buf.size() + 1,
+      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
+      fbar_callback);
+  return {std::string(buf.c_str()), enter};
+}
+
+// The formula bar's cursor in [text]: where it last was, when that was
+// in this text, else the end of the text.
+inline int64_t fbar_cursor(const std::string& text) {
+  if (text == g_fbar_cursor_text) return g_fbar_cursor;
+  return static_cast<int64_t>(text.size());
+}
+
+inline void fbar_focus(int64_t pos) { g_fbar_focus_at = pos; }
+
 // ----- Tab bar ----------------------------------------------------------
 // Forward declared here; the body lives in src/tab_bar_helpers.cpp
 // where the full [List<std::string>] template body is visible.
@@ -616,6 +660,7 @@ inline ImGuiKey named_key(const std::string& k) {
   if (k == "Delete")    return ImGuiKey_Delete;
   if (k == "Enter")     return ImGuiKey_Enter;
   if (k == "Space")     return ImGuiKey_Space;
+  if (k == "F3")        return ImGuiKey_F3;
   return ImGuiKey_None;
 }
 

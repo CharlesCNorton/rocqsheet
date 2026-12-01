@@ -360,7 +360,7 @@ Definition render_formula_bar (ls : loop_state) : itree imguiE loop_state :=
     end in
   fbar_ref_label label ;;
   imgui_same_line ;;
-  res <- imgui_input_text "##fbar" (ls_fbar_text ls) ;;
+  res <- fbar_input (ls_fbar_text ls) ;;
   let '(new_text, enter) := res in
   imgui_same_line ;;
   imgui_text (parens_indicator new_text) ;;

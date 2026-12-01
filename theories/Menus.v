@@ -110,6 +110,8 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
      per-frame modal pump applies the committed pair. *)
   rep_clicked <- imgui_menu_item "Find / Replace... (Ctrl+H)" true ;;
   (if rep_clicked then modal_open "Find / Replace" else Ret tt) ;;
+  fn_clicked <- imgui_menu_item "Insert Function... (Shift+F3)" true ;;
+  (if fn_clicked then modal_open "Insert Function" else Ret tt) ;;
   (* Sheet rename through the same modal framework, the prompt holding
      the sheet's name. *)
   ren_clicked <- imgui_menu_item "Rename Active Sheet..." true ;;

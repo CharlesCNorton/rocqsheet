@@ -18,11 +18,14 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace modal_helpers {
 
@@ -161,6 +164,109 @@ inline std::pair<bool, std::string> text_prompt(const std::string& id,
     ImGui::EndPopup();
   }
   return {done, out};
+}
+
+// Whether [hay] holds [needle], ASCII letters matching either case.
+inline bool contains_nocase(const std::string& hay, const char* needle) {
+  const size_t n = std::strlen(needle);
+  if (n == 0) return true;
+  for (size_t i = 0; i + n <= hay.size(); ++i) {
+    size_t k = 0;
+    while (k < n && std::toupper(static_cast<unsigned char>(hay[i + k])) ==
+                        std::toupper(static_cast<unsigned char>(needle[k])))
+      ++k;
+    if (k == n) return true;
+  }
+  return false;
+}
+
+// The Insert Function dialog over [catalogue], one line per function
+// holding its call, its description and an example formula, separated
+// by tabs.  The list shows the functions whose line holds the search
+// text, and the highlighted one's description and example below it;
+// Up and Down move the highlight, and Enter, Insert or a double-click
+// chooses the highlighted function, Escape or Cancel closes the
+// dialog.  Returns (done, name), done exactly on the frame a function
+// is chosen, with that function's name.
+inline std::pair<bool, std::string> function_picker(
+    const std::string& catalogue) {
+  static char search[64] = "";
+  static int pick = 0;
+  const char* id = "Insert Function";
+  bool done = false;
+  std::string name;
+  if (consume_pending(id)) {
+    search[0] = '\0';
+    pick = 0;
+  }
+  if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    return {false, name};
+  const float k = ImGui::GetFontSize() / 13.0f;
+  if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+  const bool enter = ImGui::InputText("Search", search, sizeof search,
+                                      ImGuiInputTextFlags_EnterReturnsTrue);
+  struct Entry { std::string call, desc, example; };
+  std::vector<Entry> shown;
+  size_t at = 0;
+  while (at < catalogue.size()) {
+    size_t end = catalogue.find('\n', at);
+    if (end == std::string::npos) end = catalogue.size();
+    const std::string line = catalogue.substr(at, end - at);
+    at = end + 1;
+    if (!contains_nocase(line, search)) continue;
+    Entry e;
+    const size_t t1 = line.find('\t');
+    e.call = line.substr(0, t1);
+    if (t1 != std::string::npos) {
+      const size_t t2 = line.find('\t', t1 + 1);
+      e.desc = line.substr(t1 + 1, t2 == std::string::npos
+                                       ? std::string::npos : t2 - t1 - 1);
+      if (t2 != std::string::npos) e.example = "Example: =" + line.substr(t2 + 1);
+    }
+    shown.push_back(std::move(e));
+  }
+  const int count = static_cast<int>(shown.size());
+  bool moved = false;
+  if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) { ++pick; moved = true; }
+  if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) { --pick; moved = true; }
+  pick = count == 0 ? 0 : std::clamp(pick, 0, count - 1);
+  bool chosen = enter;
+  ImGui::BeginChild("functions", ImVec2(560.0f * k, 240.0f * k),
+                    ImGuiChildFlags_Borders);
+  for (int i = 0; i < count; ++i) {
+    if (ImGui::Selectable(shown[static_cast<size_t>(i)].call.c_str(),
+                          i == pick, ImGuiSelectableFlags_AllowDoubleClick)) {
+      pick = i;
+      if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) chosen = true;
+    }
+    if (i == pick && moved) ImGui::SetScrollHereY();
+  }
+  ImGui::EndChild();
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 560.0f * k);
+  if (count == 0) {
+    ImGui::TextUnformatted("No function matches.");
+    ImGui::TextUnformatted("");
+  } else {
+    const Entry& e = shown[static_cast<size_t>(pick)];
+    ImGui::TextUnformatted(e.desc.c_str());
+    ImGui::TextUnformatted(e.example.c_str());
+  }
+  ImGui::PopTextWrapPos();
+  ImGui::Separator();
+  if (button("Insert", 120)) chosen = true;
+  ImGui::SameLine();
+  const bool cancel =
+      button("Cancel", 120) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+  if (chosen && count > 0) {
+    const std::string& call = shown[static_cast<size_t>(pick)].call;
+    name = call.substr(0, call.find('('));
+    done = true;
+    ImGui::CloseCurrentPopup();
+  } else if (cancel) {
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+  return {done, name};
 }
 
 // Find / Replace modal.  Two integer-literal fields; the

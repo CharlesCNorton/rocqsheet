@@ -1547,6 +1547,68 @@ void test_column_drag() {
   ImGui::DestroyContext();
 }
 
+// Every function the Insert Function dialog lists comes with an
+// example that parses and calls it, and a chosen function opens a call
+// at the formula bar's cursor.
+void test_function_catalogue() {
+  const std::string cat = Functions::catalogue;
+  int lines = 0, parsed = 0, named = 0;
+  size_t at = 0;
+  while (at < cat.size()) {
+    const size_t end = cat.find('\n', at);
+    const std::string line = cat.substr(at, end - at);
+    at = end + 1;
+    ++lines;
+    const size_t t1 = line.find('\t');
+    const size_t t2 = line.find('\t', t1 + 1);
+    const std::string call = line.substr(0, t1);
+    const std::string example = line.substr(t2 + 1);
+    const std::string opening = call.substr(0, call.find('(') + 1);
+    if (Parser::parse_formula(example).has_value()) {
+      ++parsed;
+    } else {
+      std::fprintf(stderr, "catalogue example does not parse: %s\n",
+                   example.c_str());
+    }
+    if (example.rfind(opening, 0) == 0) ++named;
+  }
+  check("functions/listed", lines >= 55);
+  check("functions/examples parse", parsed == lines);
+  check("functions/examples call their function", named == lines);
+  const auto r = Functions::insert_call("=1+", 3, "SUM");
+  check("functions/insert at cursor", r.first == "=1+SUM(" && r.second == 7);
+}
+
+// The Insert Function dialog narrows its list to the search text and
+// chooses the highlighted function on Enter; the formula bar then
+// takes the keyboard with its cursor where the app put it.
+void test_function_picker() {
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  const std::string cat = Functions::catalogue;
+  modal_helpers::open("Insert Function");
+  std::pair<bool, std::string> got{false, ""};
+  for (int f = 0; f < 8; ++f) {
+    if (f == 2) io.AddInputCharactersUTF8("vlook");
+    if (f == 4) io.AddKeyEvent(ImGuiKey_Enter, true);
+    if (f == 5) io.AddKeyEvent(ImGuiKey_Enter, false);
+    widget_frame([&] {
+      const auto p = modal_helpers::function_picker(cat);
+      if (p.first) got = p;
+    });
+  }
+  check("picker/search and Enter", got.first && got.second == "VLOOKUP");
+
+  imgui_helpers::fbar_focus(4);
+  for (int f = 0; f < 4; ++f) {
+    widget_frame([&] { imgui_helpers::fbar_input("=1+SUM("); });
+  }
+  check("fbar/takes the keyboard", io.WantTextInput);
+  check("fbar/cursor placed", imgui_helpers::fbar_cursor("=1+SUM(") == 4);
+  check("fbar/cursor in other text", imgui_helpers::fbar_cursor("=2") == 2);
+  ImGui::DestroyContext();
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -1688,6 +1750,8 @@ int main() {
   test_tab_context_and_prompt();
   test_tab_drag();
   test_column_drag();
+  test_function_catalogue();
+  test_function_picker();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

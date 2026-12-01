@@ -24,6 +24,7 @@ From Rocqsheet Require Import Html.
 From Rocqsheet Require Import Validation.
 From Rocqsheet Require Import State.
 From Rocqsheet Require Import Edit.
+From Rocqsheet Require Import Functions.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -1097,6 +1098,15 @@ Definition do_replace_pair (ls : loop_state)
 
 (* ----- Prompts ----------------------------------------------------- *)
 
+(* Open a call of function [name] at the formula bar's cursor, and hand
+   the formula bar the keyboard with its cursor inside the call. *)
+Definition do_insert_function (ls : loop_state) (name : PrimString.string)
+  : itree imguiE loop_state :=
+  pos <- fbar_cursor (ls_fbar_text ls) ;;
+  let '(txt, after) := insert_call (ls_fbar_text ls) pos name in
+  fbar_focus after ;;
+  Ret (update_fbar ls txt).
+
 (* Per-frame modal pump.  Renders every registered modal; the active
    one (armed through [modal_open]) draws and reports the user's
    answer on its commit frame. *)
@@ -1117,10 +1127,13 @@ Definition render_modals (ls : loop_state) : itree imguiE loop_state :=
   cw <- modal_text_prompt "Column Width" "Width in px (20-600)" ;;
   let '(wdone, wtxt) := cw in
   ls0d <- (if wdone then Ret (do_set_col_width ls0c wtxt) else Ret ls0c) ;;
+  fp <- function_picker catalogue ;;
+  let '(fdone, fname) := fp in
+  ls0e <- (if fdone then do_insert_function ls0d fname else Ret ls0d) ;;
   (* Crash recovery: OK loads the autosave, Cancel retires it. *)
   rec <- modal_confirm "Recover autosave?"
            "An autosave newer than the last save exists. Load it?" ;;
-  ls1 <- (if Z.eqb rec 1%Z then do_recover_autosave ls0d else Ret ls0d) ;;
+  ls1 <- (if Z.eqb rec 1%Z then do_recover_autosave ls0e else Ret ls0e) ;;
   (if Z.eqb rec 2%Z then file_delete (autosave_of (ls_path ls1)) else Ret tt) ;;
   (* Opening another file over unsaved changes.  Save-and-open opens
      only when the save went through; discard-and-open retires the
