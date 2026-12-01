@@ -18,6 +18,7 @@ From Rocqsheet Require Import Edit.
 From Rocqsheet Require Import Csv.
 From Rocqsheet Require Import Functions.
 From Rocqsheet Require Import ErrorWhy.
+From Rocqsheet Require Import Comments.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -47,6 +48,7 @@ Definition render_one_cell
                                    (fmt_bold fmt) (fmt_color_rgb fmt)
                                    (fmt_border fmt)
                                    (align_to_z (fmt_align fmt)) ;;
+  (if has_comments (ls_comments ls) ref then comment_mark else Ret tt) ;;
   match ev with
   | CellNone => Ret ls
   | CellExtended => Ret (extend_selection ls ref)
@@ -327,9 +329,9 @@ Definition explain (t : list CellRef * err_reason) : PrimString.string :=
   PrimString.cat "#ERR: "
     (PrimString.cat (path_text (fst t)) (reason_text (snd t))).
 
-(* What the tooltip over cell [r] says: why it shows #PARSE, #ERR or
-   #FUEL, or nothing for a cell showing a value. *)
-Definition cell_tip (ls : loop_state) (r : CellRef) : PrimString.string :=
+(* Why cell [r] shows #PARSE, #ERR or #FUEL, or nothing for a cell
+   showing a value. *)
+Definition cell_problem (ls : loop_state) (r : CellRef) : PrimString.string :=
   if mem_ref (ls_parse_errs ls) r then
     "#PARSE: the input did not commit, as a formula that does not parse or text the validation rule refuses; the cell keeps its previous content"
   else
@@ -346,8 +348,19 @@ Definition cell_tip (ls : loop_state) (r : CellRef) : PrimString.string :=
     | _ => ""
     end.
 
+(* What the tooltip over cell [r] says: why it shows #PARSE, #ERR or
+   #FUEL, then its comments; nothing for a cell showing a value with
+   no comments. *)
+Definition cell_tip (ls : loop_state) (r : CellRef) : PrimString.string :=
+  let problem := cell_problem ls r in
+  let thread := thread_text (thread_of (ls_comments ls) r) in
+  if PrimInt63.eqb (PrimString.length problem) 0 then thread
+  else if PrimInt63.eqb (PrimString.length thread) 0 then problem
+  else PrimString.cat problem
+         (PrimString.cat newline_str (PrimString.cat newline_str thread)).
+
 (* The tooltip over the grid cell under the mouse, when that cell
-   shows #PARSE, #ERR or #FUEL. *)
+   shows #PARSE, #ERR or #FUEL or has comments. *)
 Definition render_cell_tip (ls : loop_state) : itree imguiE unit :=
   h <- hovered_cell ;;
   let '(over, at_) := h in

@@ -20,6 +20,7 @@ From Rocqsheet Require Import FindReplace.
 From Rocqsheet Require Import Sorting.
 From Rocqsheet Require Import Shift.
 From Rocqsheet Require Import Validation.
+From Rocqsheet Require Import Comments.
 From Rocqsheet Require Import State.
 Import ListNotations.
 Import Rocqsheet.
@@ -61,6 +62,7 @@ Definition restore (ls : loop_state) (d : undo_entry)
      ls_col_widths := ue_col_widths d;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ue_named_ranges d;
+     ls_comments := ue_comments d;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;
@@ -85,6 +87,7 @@ Definition doc_cells (ls : loop_state) (s : Sheet)
      ue_validation := ls_validation ls;
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
+     ue_comments := ls_comments ls;
      ue_desc := "" |}.
 
 (* The current document with the merge regions replaced. *)
@@ -98,6 +101,7 @@ Definition doc_merges (ls : loop_state) (ms : MergeList) : undo_entry :=
      ue_validation := ls_validation ls;
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
+     ue_comments := ls_comments ls;
      ue_desc := "" |}.
 
 (* The current document with the charts replaced. *)
@@ -111,6 +115,7 @@ Definition doc_charts (ls : loop_state) (cs : list Chart) : undo_entry :=
      ue_validation := ls_validation ls;
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
+     ue_comments := ls_comments ls;
      ue_desc := "" |}.
 
 (* The current document with the validation rules replaced. *)
@@ -125,6 +130,7 @@ Definition doc_validation (ls : loop_state) (vm : ValidationMap)
      ue_validation := vm;
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
+     ue_comments := ls_comments ls;
      ue_desc := "" |}.
 
 (* The current document with the formats replaced. *)
@@ -138,6 +144,7 @@ Definition doc_formats (ls : loop_state) (fm : FormatMap) : undo_entry :=
      ue_validation := ls_validation ls;
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
+     ue_comments := ls_comments ls;
      ue_desc := "" |}.
 
 (* The current document with the column widths replaced. *)
@@ -151,6 +158,7 @@ Definition doc_widths (ls : loop_state) (ws : list (int * Z)) : undo_entry :=
      ue_validation := ls_validation ls;
      ue_col_widths := ws;
      ue_named_ranges := ls_named_ranges ls;
+     ue_comments := ls_comments ls;
      ue_desc := "" |}.
 
 (* ----- Commit ------------------------------------------------------ *)
@@ -327,10 +335,50 @@ Definition switch_to_sheet (ls : loop_state) (new_idx : int) : loop_state :=
        ls_col_widths := ls_col_widths ls;
        ls_freeze := ls_freeze ls;
        ls_named_ranges := ls_named_ranges ls;
+       ls_comments := ls_comments ls;
        ls_sel_extent := None;
        ls_dirty := ls_dirty ls;
        ls_path := ls_path ls;
        ls_rev := Z.add (ls_rev ls) 1 |}.
+
+(* ----- Comments ---------------------------------------------------- *)
+
+(* The current document with the comment threads replaced. *)
+Definition doc_comments (ls : loop_state) (cm : CommentMap) : undo_entry :=
+  {| ue_sheet := ls_sheet ls;
+     ue_edit_buf := ls_edit_buf ls;
+     ue_parse_errs := ls_parse_errs ls;
+     ue_formats := ls_formats ls;
+     ue_charts := ls_charts ls;
+     ue_merges := ls_merges ls;
+     ue_validation := ls_validation ls;
+     ue_col_widths := ls_col_widths ls;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_comments := cm;
+     ue_desc := "" |}.
+
+(* A comment by [author] at [time] added to the active cell's thread,
+   as one undo step; empty text adds nothing. *)
+Definition do_add_comment (ls : loop_state) (author : PrimString.string)
+    (time : Z) (text : PrimString.string) : loop_state :=
+  match ls_selected ls with
+  | None => ls
+  | Some r =>
+    if all_whitespace text then ls
+    else commit_doc ls "comment"
+           (doc_comments ls (add_comment (ls_comments ls) r (author, time, text)))
+  end.
+
+(* The active cell's comment thread removed, as one undo step. *)
+Definition do_delete_comments (ls : loop_state) : loop_state :=
+  match ls_selected ls with
+  | None => ls
+  | Some r =>
+    if has_comments (ls_comments ls) r
+    then commit_doc ls "delete comments"
+           (doc_comments ls (remove_thread (ls_comments ls) r))
+    else ls
+  end.
 
 (* ----- Charts ------------------------------------------------------ *)
 
@@ -421,6 +469,7 @@ Definition do_move_sheet (ls : loop_state) (from to : int) : loop_state :=
        ls_col_widths := ls_col_widths ls;
        ls_freeze := ls_freeze ls;
        ls_named_ranges := ls_named_ranges ls;
+       ls_comments := ls_comments ls;
        ls_sel_extent := ls_sel_extent ls;
        ls_dirty := true;
        ls_path := ls_path ls;
@@ -554,6 +603,7 @@ Definition apply_grid_edit (ls : loop_state) (ge : grid_edit)
        ue_validation := ge_map_keyed ge (ls_validation ls);
        ue_col_widths := ge_map_widths ge (ls_col_widths ls);
        ue_named_ranges := ge_map_names ge (ls_named_ranges ls);
+       ue_comments := ge_map_keyed ge (ls_comments ls);
        ue_desc := "" |}.
 
 Definition do_insert_row (ls : loop_state) : loop_state :=
@@ -655,6 +705,7 @@ Definition do_swap_with_next_row (ls : loop_state) : loop_state :=
            ue_validation := swap_keyed a b (ls_validation ls);
            ue_col_widths := ls_col_widths ls;
            ue_named_ranges := ls_named_ranges ls;
+           ue_comments := ls_comments ls;
            ue_desc := "" |}
   end.
 
@@ -783,6 +834,7 @@ Definition set_freeze (ls : loop_state) (fz : int * int) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := fz;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;
@@ -828,6 +880,7 @@ Definition do_reseed (ls : loop_state) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := true;
      ls_path := ls_path ls;

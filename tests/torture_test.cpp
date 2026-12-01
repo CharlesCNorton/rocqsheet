@@ -1801,6 +1801,39 @@ void test_print_preview() {
   ImGui::DestroyContext();
 }
 
+// A comment joins the active cell's thread as one undo step, keeps its
+// author, time and text through a save and load, moves with an
+// inserted row, shows in the cell's tooltip, and goes with Delete
+// Comments.
+void test_comments() {
+  using Entry = std::pair<std::pair<std::string, int64_t>, std::string>;
+  auto thread = [](const loop_state& l, int64_t c, int64_t r) {
+    std::vector<Entry> v;
+    list_helpers::list_to_vec(Comments::thread_of(l.ls_comments, S::CellRef{c, r}), v);
+    return v;
+  };
+  auto ls = State::select_cell(empty_book(), S::CellRef{1, 1});
+  ls = Edit::do_add_comment(ls, "alice", 93840, "first\nline two");
+  ls = Edit::do_add_comment(ls, "bob", 93900, "re:\tok");
+  ls = Edit::do_add_comment(ls, "carol", 93960, "   ");
+  const auto t = thread(ls, 1, 1);
+  check("comments/thread", t.size() == 2 && t[0].first.first == "alice" &&
+                               t[1].first.second == 93900);
+  check("comments/tooltip",
+        Render::cell_tip(ls, S::CellRef{1, 1}) ==
+            "alice, 1970-01-02 02:04 UTC: first\nline two\n"
+            "bob, 1970-01-02 02:05 UTC: re:\tok");
+  auto back = SaveLoad::load_text(State::initial_loop_state,
+                                  SaveLoad::build_save_string(ls), "t.txt");
+  check("comments/kept by a save", thread(back, 1, 1) == t);
+  check("comments/undo", thread(Edit::do_undo(ls), 1, 1).size() == 1);
+  auto moved = Edit::do_insert_row(State::select_cell(ls, S::CellRef{0, 0}));
+  check("comments/move with a row",
+        thread(moved, 1, 2) == t && thread(moved, 1, 1).empty());
+  check("comments/delete",
+        thread(Edit::do_delete_comments(ls), 1, 1).empty());
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -1950,6 +1983,7 @@ int main() {
   test_hovered_cell();
   test_new_chart();
   test_print_preview();
+  test_comments();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

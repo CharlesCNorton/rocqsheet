@@ -109,6 +109,11 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   shows one of these markers explains it; for `#ERR` the tooltip
   follows the failure through the cells and ranges the formula reads to
   the part that fails, such as `#ERR: via A1, division by zero in 1/0`.
+* Shift+F2, or the Edit menu's Comment, shows the active cell's
+  comments and adds one, signed with the user's name and the time; a
+  red corner marks a commented cell, hovering it shows the thread, and
+  Delete Comments removes it.  Comments are saved with the workbook and
+  move with their cells.
 * Inserting or deleting a row or column moves formula references,
   formats, validation rules, merges and charts with the cells; a
   reference to a deleted cell becomes `#REF!`.

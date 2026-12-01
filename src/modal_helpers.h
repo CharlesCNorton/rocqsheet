@@ -351,6 +351,43 @@ chart_wizard() {
   return {done, {range_buf, {kind, {title_buf, {x_buf, y_buf}}}}};
 }
 
+// The Comment dialog: the cell's [thread], one comment to a line, and
+// a field for a new comment, which opens empty and holding the
+// keyboard.  Returns (true, text) on the frame OK is clicked.
+inline std::pair<bool, std::string> comment(const std::string& thread) {
+  static char buf[1024] = "";
+  const char* id = "Comment";
+  bool done = false;
+  std::string out;
+  if (consume_pending(id)) buf[0] = '\0';
+  if (ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    const float k = ImGui::GetFontSize() / 13.0f;
+    if (!thread.empty()) {
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 420.0f * k);
+      ImGui::TextUnformatted(thread.c_str());
+      ImGui::PopTextWrapPos();
+      ImGui::Separator();
+    }
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::InputTextMultiline("##comment", buf, sizeof buf,
+                              ImVec2(420.0f * k, 90.0f * k));
+    ImGui::Separator();
+    if (button(thread.empty() ? "Add" : "Reply", 120)) {
+      done = true;
+      out = buf;
+      buf[0] = '\0';
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (button("Cancel", 120)) {
+      buf[0] = '\0';
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+  }
+  return {done, out};
+}
+
 // A notice: the text the popup [id] was armed with and an OK button.
 inline void notice(const std::string& id) {
   static std::string text;

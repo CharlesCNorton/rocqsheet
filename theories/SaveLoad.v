@@ -26,6 +26,7 @@ From Rocqsheet Require Import State.
 From Rocqsheet Require Import Edit.
 From Rocqsheet Require Import Functions.
 From Rocqsheet Require Import GoalSeek.
+From Rocqsheet Require Import Comments.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -357,6 +358,32 @@ Definition save_chart_line (c : Chart) : PrimString.string :=
   PrimString.cat (text_line "U=" (chart_xlabel c))
                  (text_line "Y=" (chart_ylabel c)))))))))).
 
+(* K=col,row,time,author<TAB>text, one line per comment of each thread
+   in thread order, author and text escaped as N= lines are. *)
+Definition save_comment_line (r : CellRef) (c : Comment) : PrimString.string :=
+  let '(au, tm, tx) := c in
+  PrimString.cat "K=" (
+  PrimString.cat (coord_text r) (
+  PrimString.cat comma (
+  PrimString.cat (string_of_z tm) (
+  PrimString.cat comma (
+  PrimString.cat (escape_line au) (
+  PrimString.cat (PrimString.make 1 9) (
+  PrimString.cat (escape_line tx) newline_str))))))).
+
+Fixpoint save_thread (r : CellRef) (cs : list Comment) : PrimString.string :=
+  match cs with
+  | nil => ""
+  | c :: rest => PrimString.cat (save_comment_line r c) (save_thread r rest)
+  end.
+
+Fixpoint save_all_comments (cm : CommentMap) : PrimString.string :=
+  match cm with
+  | nil => ""
+  | (r, t) :: rest =>
+    PrimString.cat (save_thread r (entries t)) (save_all_comments rest)
+  end.
+
 (* Charts are kept newest first and written oldest first, so a load,
    which adds each to the front, rebuilds the same list. *)
 Fixpoint save_all_charts_aux (cs : list Chart) : PrimString.string :=
@@ -394,9 +421,10 @@ Definition build_save_string (ls : loop_state) : PrimString.string :=
   PrimString.cat (save_all_formats_aux (ls_formats ls) "") (
   PrimString.cat (save_all_merges_aux (ls_merges ls)) (
   PrimString.cat (save_all_charts_aux (ls_charts ls)) (
+  PrimString.cat (save_all_comments (ls_comments ls)) (
   PrimString.cat (save_other_sheets_aux ls 0 16 "") (
   PrimString.cat (save_sheet_block ls (ls_active ls) (ls_sheet ls))
-                 (save_all_overlay_aux (ls_edit_buf ls) "")))))))))))))).
+                 (save_all_overlay_aux (ls_edit_buf ls) ""))))))))))))))).
 
 (* ----- Load -------------------------------------------------------- *)
 
@@ -545,8 +573,13 @@ Definition with_tables (ls : loop_state) (fm : FormatMap) (cs : list Chart)
        ue_validation := vm;
        ue_col_widths := ws;
        ue_named_ranges := ls_named_ranges ls;
+       ue_comments := ls_comments ls;
        ue_desc := "" |}
     (ls_undo ls) (ls_redo ls).
+
+(* [ls] with the comment threads replaced, outside the undo history. *)
+Definition set_comments (ls : loop_state) (cm : CommentMap) : loop_state :=
+  restore ls (doc_comments ls cm) (ls_undo ls) (ls_redo ls).
 
 Definition with_seed (ls : loop_state) (seed : Z) : loop_state :=
   {| ls_sheet := ls_sheet ls;
@@ -570,6 +603,7 @@ Definition with_seed (ls : loop_state) (seed : Z) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
@@ -687,6 +721,34 @@ Definition set_newest_chart_text (cs : list Chart) (which : nat)
       (if Nat.eqb which 1 then t else chart_xlabel c)
       (if Nat.eqb which 2 then t else chart_ylabel c) :: rest
   end.
+
+(* K=col,row,time,author<TAB>text: a comment added at the end of the
+   cell's thread. *)
+Definition load_comment_line (ls : loop_state) (ln : PrimString.string)
+  : loop_state :=
+  let len := PrimString.length ln in
+  let fuel := S (nat_of_int len) in
+  match parse_uint_field ln len 2 44 fuel with
+  | None => ls
+  | Some (col, p1) =>
+  match parse_uint_field ln len p1 44 fuel with
+  | None => ls
+  | Some (row, p2) =>
+  match parse_uint_field ln len p2 44 fuel with
+  | None => ls
+  | Some (tm, p3) =>
+    match find_byte fuel ln len p3 9 with
+    | None => ls
+    | Some t =>
+      if in_grid col row then
+        let au := unescape_line (PrimString.sub ln p3 (PrimInt63.sub t p3)) in
+        let tx := unescape_line
+                    (PrimString.sub ln (PrimInt63.add t 1)
+                       (PrimInt63.sub len (PrimInt63.add t 1))) in
+        set_comments ls (add_comment (ls_comments ls) (ref_of_z col row) (au, tm, tx))
+      else ls
+    end
+  end end end.
 
 (* T=title, U=x-axis label, Y=y-axis label of the chart loaded last. *)
 Definition load_chart_text_line (ls : loop_state) (ln : PrimString.string)
@@ -843,6 +905,7 @@ Definition load_directive (ls : loop_state) (c : int) (ln : PrimString.string)
   else if PrimInt63.eqb c 84 then load_chart_text_line ls ln 0
   else if PrimInt63.eqb c 85 then load_chart_text_line ls ln 1
   else if PrimInt63.eqb c 89 then load_chart_text_line ls ln 2
+  else if PrimInt63.eqb c 75 then load_comment_line ls ln
   else ls.
 
 (* A cell line "col,row,text".  Text that makes a cell is written to
@@ -954,6 +1017,7 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
        ls_col_widths := nil;
        ls_freeze := (0, 0);
        ls_named_ranges := nil;
+       ls_comments := nil;
        ls_sel_extent := None;
        ls_dirty := false;
        ls_path := path;
@@ -980,6 +1044,7 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
      ls_col_widths := ls_col_widths l;
      ls_freeze := ls_freeze l;
      ls_named_ranges := ls_named_ranges l;
+     ls_comments := ls_comments l;
      ls_sel_extent := None;
      ls_dirty := false;
      ls_path := path;
@@ -1168,6 +1233,21 @@ Definition run_add_chart (ls : loop_state) (range : PrimString.string)
     Ret ls
   end.
 
+(* A comment from the Comment dialog, signed with the user's name and
+   the time, added to the active cell's thread. *)
+Definition run_add_comment (ls : loop_state) (text : PrimString.string)
+  : itree imguiE loop_state :=
+  author <- user_name ;;
+  t <- time_now ;;
+  Ret (do_add_comment ls author t text).
+
+(* The active cell's thread as the Comment dialog shows it. *)
+Definition active_thread_text (ls : loop_state) : PrimString.string :=
+  match ls_selected ls with
+  | Some r => thread_text (thread_of (ls_comments ls) r)
+  | None => ""
+  end.
+
 (* Per-frame modal pump.  Renders every registered modal; the active
    one (armed through [modal_open]) draws and reports the user's
    answer on its commit frame. *)
@@ -1206,10 +1286,13 @@ Definition render_modals (ls : loop_state) : itree imguiE loop_state :=
   ls0g <- (if cdone then run_add_chart ls0f crange ckind ctitle cx cy
            else Ret ls0f) ;;
   modal_notice "New Chart result" ;;
+  cm <- modal_comment (active_thread_text ls0g) ;;
+  let '(cmdone, cmtext) := cm in
+  ls0h <- (if cmdone then run_add_comment ls0g cmtext else Ret ls0g) ;;
   (* Crash recovery: OK loads the autosave, Cancel retires it. *)
   rec <- modal_confirm "Recover autosave?"
            "An autosave newer than the last save exists. Load it?" ;;
-  ls1 <- (if Z.eqb rec 1%Z then do_recover_autosave ls0g else Ret ls0g) ;;
+  ls1 <- (if Z.eqb rec 1%Z then do_recover_autosave ls0h else Ret ls0h) ;;
   (if Z.eqb rec 2%Z then file_delete (autosave_of (ls_path ls1)) else Ret tt) ;;
   (* Opening another file over unsaved changes.  Save-and-open opens
      only when the save went through; discard-and-open retires the

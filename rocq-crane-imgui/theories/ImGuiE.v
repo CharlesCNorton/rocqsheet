@@ -235,7 +235,18 @@ Inductive imguiE : Type -> Type :=
   (* The Print Preview window over the pages, laid out as for
      [EPdfEmit], on paper of the given width and height in points. *)
   | EPrintPreview     : list (list (Z * Z * PrimString.string)) ->
-                        Z -> Z -> imguiE unit.
+                        Z -> Z -> imguiE unit
+  (* The name of the user running the program, from the environment. *)
+  | EUserName         : imguiE PrimString.string
+  (* The time now, in seconds since 1970-01-01 UTC. *)
+  | ETimeNow          : imguiE Z
+  (* The mark of a commented cell, a small triangle in the top-right
+     corner of the grid cell drawn last. *)
+  | ECommentMark      : imguiE unit
+  (* The Comment dialog: the cell's thread as text, above a field for a
+     new comment.  (true, text) on the frame Add or Reply is clicked,
+     (false, _) otherwise. *)
+  | EModalComment     : PrimString.string -> imguiE (bool * PrimString.string).
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -412,6 +423,11 @@ Definition preview_set_open (b : bool) : itree imguiE unit :=
 Definition print_preview (pages : list (list (Z * Z * PrimString.string)))
     (pw ph : Z) : itree imguiE unit :=
   trigger (EPrintPreview pages pw ph).
+Definition user_name : itree imguiE PrimString.string := trigger EUserName.
+Definition time_now : itree imguiE Z := trigger ETimeNow.
+Definition comment_mark : itree imguiE unit := trigger ECommentMark.
+Definition modal_comment (thread : PrimString.string)
+  : itree imguiE (bool * PrimString.string) := trigger (EModalComment thread).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -509,7 +525,11 @@ Crane Extract Inductive imguiE => ""
     "modal_helpers::chart_wizard()"
     "pdf_helpers::preview_open()"
     "pdf_helpers::set_preview_open(%a0)"
-    "pdf_helpers::print_preview(%a0, %a1, %a2)" ]
+    "pdf_helpers::print_preview(%a0, %a1, %a2)"
+    "imgui_helpers::user_name()"
+    "imgui_helpers::time_now()"
+    "imgui_helpers::comment_mark()"
+    "modal_helpers::comment(%a0)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -684,3 +704,11 @@ Crane Extract Inlined Constant preview_set_open =>
   "pdf_helpers::set_preview_open(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant print_preview =>
   "pdf_helpers::print_preview(%a0, %a1, %a2)" From "imgui_helpers.h".
+Crane Extract Inlined Constant user_name =>
+  "imgui_helpers::user_name()" From "imgui_helpers.h".
+Crane Extract Inlined Constant time_now =>
+  "imgui_helpers::time_now()" From "imgui_helpers.h".
+Crane Extract Inlined Constant comment_mark =>
+  "imgui_helpers::comment_mark()" From "imgui_helpers.h".
+Crane Extract Inlined Constant modal_comment =>
+  "modal_helpers::comment(%a0)" From "modal_helpers.h".

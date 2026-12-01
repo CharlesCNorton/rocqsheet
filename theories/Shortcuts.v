@@ -207,6 +207,7 @@ Definition set_view (ls : loop_state) (show : bool) (zoom : Z) (auto : bool)
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
@@ -279,6 +280,10 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
      typing in the formula bar. *)
   f3 <- shift_key_pressed "F3" ;;
   (if f3 then modal_open "Insert Function" else Ret tt) ;;
+  (* Shift+F2 opens the Comment dialog on the active cell. *)
+  f2 <- shift_key_pressed "F2" ;;
+  (if andb f2 (match ls_selected ls with Some _ => true | None => false end)
+   then modal_open "Comment" else Ret tt) ;;
   p <- ctrl_key_pressed "p" ;;
   ls13 <- (if p then do_pdf_export ls11 else Ret ls11) ;;
   shift_s <- ctrl_shift_key_pressed "s" ;;

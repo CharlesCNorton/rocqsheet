@@ -17,6 +17,7 @@ From Rocqsheet Require Import NumberFormat.
 From Rocqsheet Require Import Charts.
 From Rocqsheet Require Import Merges.
 From Rocqsheet Require Import Validation.
+From Rocqsheet Require Import Comments.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -68,6 +69,33 @@ Definition cell_row_of (r : CellRef) : int :=
 Definition cell_label (r : CellRef) : PrimString.string :=
   PrimString.cat (col_label_int (cell_col_of r))
                  (string_of_z (Z.add (Uint63.to_Z (cell_row_of r)) 1)).
+
+(* ----- Comment text ----------------------------------------------- *)
+
+Definition two_digits (n : Z) : PrimString.string :=
+  if Z.ltb n 10 then PrimString.cat "0" (string_of_z n) else string_of_z n.
+
+(* A time in seconds since 1970-01-01 UTC as YYYY-MM-DD HH:MM UTC. *)
+Definition time_text (t : Z) : PrimString.string :=
+  PrimString.cat (date_to_string (Z.div t 86400))
+    (PrimString.cat " "
+      (PrimString.cat (two_digits (Z.div (Z.modulo t 86400) 3600))
+        (PrimString.cat ":"
+          (PrimString.cat (two_digits (Z.div (Z.modulo t 3600) 60)) " UTC")))).
+
+Definition comment_text (c : Comment) : PrimString.string :=
+  let '(au, tm, tx) := c in
+  PrimString.cat au (PrimString.cat ", " (PrimString.cat (time_text tm)
+                                           (PrimString.cat ": " tx))).
+
+(* A thread, one comment to a line, oldest first. *)
+Fixpoint thread_text (cs : list Comment) : PrimString.string :=
+  match cs with
+  | nil => ""
+  | c :: nil => comment_text c
+  | c :: rest =>
+    PrimString.cat (comment_text c) (PrimString.cat newline_str (thread_text rest))
+  end.
 
 (* Demo state: arithmetic, IF, comparison, and error branches. *)
 Definition put_lit (s : Sheet) (c r : nat) (v : Z) : Sheet :=
@@ -569,6 +597,7 @@ Record undo_entry : Type := mkUndo {
   ue_validation   : ValidationMap;
   ue_col_widths   : list (int * Z);
   ue_named_ranges : list (PrimString.string * CellRef);
+  ue_comments     : CommentMap;
   ue_desc         : PrimString.string
 }.
 
@@ -639,6 +668,8 @@ Record loop_state : Type := mkLoop {
   (* Named ranges: surface names resolvable to cell refs at parse
      time. *)
   ls_named_ranges : list (PrimString.string * CellRef);
+  (* The comment threads of the cells that have any. *)
+  ls_comments : CommentMap;
   (* The far corner of a range selection: [Some e] selects the
      rectangle between the active cell [ls_selected] and [e], and
      [None] the active cell alone.  Shift+click, a drag and
@@ -771,6 +802,7 @@ Definition initial_loop_state : loop_state :=
      ls_col_widths := nil;
      ls_freeze := (0, 0);
      ls_named_ranges := nil;
+     ls_comments := nil;
      ls_sel_extent := None;
      ls_dirty := false;
      ls_path := default_doc_path;
@@ -880,6 +912,7 @@ Definition snapshot (ls : loop_state) (desc : PrimString.string)
      ue_validation := ls_validation ls;
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
+     ue_comments := ls_comments ls;
      ue_desc := desc |}.
 
 (* What text to show in the menu bar's "Undo" / "Redo" item: the
@@ -921,6 +954,7 @@ Definition select_cell (ls : loop_state) (r : CellRef) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := None;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
@@ -986,6 +1020,7 @@ Definition with_extent (ls : loop_state) (e : option CellRef) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := e;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
@@ -1094,6 +1129,7 @@ Definition do_rename_sheet (ls : loop_state) (name : PrimString.string)
        ls_col_widths := ls_col_widths ls;
        ls_freeze := ls_freeze ls;
        ls_named_ranges := ls_named_ranges ls;
+       ls_comments := ls_comments ls;
        ls_sel_extent := ls_sel_extent ls;
        ls_dirty := true;
        ls_path := ls_path ls;
@@ -1123,6 +1159,7 @@ Definition set_dirty (ls : loop_state) (d : bool) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := d;
      ls_path := ls_path ls;
@@ -1151,6 +1188,7 @@ Definition set_path (ls : loop_state) (p : PrimString.string) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := p;
@@ -1178,6 +1216,7 @@ Definition update_fbar (ls : loop_state) (s : PrimString.string) : loop_state :=
      ls_col_widths := ls_col_widths ls;
      ls_freeze := ls_freeze ls;
      ls_named_ranges := ls_named_ranges ls;
+     ls_comments := ls_comments ls;
      ls_sel_extent := ls_sel_extent ls;
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;

@@ -1,67 +1,84 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
+(* Cell comments: each commented cell holds a thread of comments,
+   oldest first, each with its author, the time it was written and its
+   text.  Comments never take part in evaluation. *)
+
 From Corelib Require Import PrimString.
-From Stdlib Require Import List.
-From Crane Require Import Mapping.Std.
+From Stdlib Require Import List BinInt.
+From Crane Require Import Mapping.NatIntStd Mapping.ZInt.
 From Rocqsheet Require Import Rocqsheet.
+From Rocqsheet Require Export CommentThread.
 Import ListNotations.
 Import Rocqsheet.
 
-Definition CommentMap : Type := list (CellRef * PrimString.string).
+(* A comment: its author, when it was written in seconds since
+   1970-01-01 UTC, and its text. *)
+Notation Comment := (PrimString.string * Z * PrimString.string)%type.
 
-Fixpoint lookup_comment (cm : CommentMap) (r : CellRef)
-    : option PrimString.string :=
+(* The thread of each commented cell. *)
+Definition CommentMap : Type := list (CellRef * Thread).
+
+Definition entries (t : Thread) : list Comment :=
+  match t with mkThread es => es end.
+
+Fixpoint lookup_thread (cm : CommentMap) (r : CellRef) : option Thread :=
   match cm with
   | nil => None
-  | (r', c) :: rest =>
-    if cellref_eqb r r' then Some c else lookup_comment rest r
+  | (r', t) :: rest =>
+    if cellref_eqb r r' then Some t else lookup_thread rest r
   end.
 
-Fixpoint remove_comment (cm : CommentMap) (r : CellRef) : CommentMap :=
+Fixpoint remove_thread (cm : CommentMap) (r : CellRef) : CommentMap :=
   match cm with
   | nil => nil
-  | (r', c) :: rest =>
-    if cellref_eqb r r' then remove_comment rest r
-    else (r', c) :: remove_comment rest r
+  | (r', t) :: rest =>
+    if cellref_eqb r r' then remove_thread rest r
+    else (r', t) :: remove_thread rest r
   end.
 
-Definition put_comment (cm : CommentMap) (r : CellRef) (c : PrimString.string)
-    : CommentMap :=
-  (r, c) :: remove_comment cm r.
+(* The comments of cell [r], none when it has no thread. *)
+Definition thread_of (cm : CommentMap) (r : CellRef) : list Comment :=
+  match lookup_thread cm r with
+  | Some t => entries t
+  | None => nil
+  end.
 
-Theorem put_then_lookup :
-  forall cm r c, lookup_comment (put_comment cm r c) r = Some c.
+(* [cm] with comment [c] added at the end of cell [r]'s thread. *)
+Definition add_comment (cm : CommentMap) (r : CellRef) (c : Comment)
+  : CommentMap :=
+  (r, mkThread (thread_of cm r ++ [c])) :: remove_thread cm r.
+
+Definition has_comments (cm : CommentMap) (r : CellRef) : bool :=
+  match thread_of cm r with
+  | nil => false
+  | _ => true
+  end.
+
+Theorem add_then_thread :
+  forall cm r c, thread_of (add_comment cm r c) r = thread_of cm r ++ [c].
 Proof.
-  intros cm r c. unfold put_comment. simpl.
+  intros cm r c. unfold add_comment, thread_of. simpl.
   rewrite cellref_eqb_refl. reflexivity.
 Qed.
 
-(* A commented sheet bundles cells with a comment table.  Comments
-   never affect evaluation; the sheet projection drops them. *)
-Record CommentedSheet : Type := mkCSheet
-  { cs_cells    : Sheet
-  ; cs_comments : CommentMap }.
-
-Definition cs_eval_cell (fuel : nat) (cs : CommentedSheet) (r : CellRef)
-    : EvalResult :=
-  eval_cell fuel (cs_cells cs) r.
-
-Definition cs_with_comment (cs : CommentedSheet) (r : CellRef)
-                           (c : PrimString.string) : CommentedSheet :=
-  mkCSheet (cs_cells cs) (put_comment (cs_comments cs) r c).
-
-(* Adding or changing a comment leaves the cell evaluation alone. *)
-Theorem cs_with_comment_preserves_eval :
-  forall fuel cs r c r',
-    cs_eval_cell fuel (cs_with_comment cs r c) r'
-    = cs_eval_cell fuel cs r'.
-Proof. reflexivity. Qed.
-
-(* Round-trip: putting and looking up a comment yields the same
-   value, regardless of the underlying sheet. *)
-Theorem cs_with_comment_lookup :
-  forall cs r c,
-    lookup_comment (cs_comments (cs_with_comment cs r c)) r = Some c.
+Lemma remove_thread_other :
+  forall cm r r', cellref_eqb r' r = false ->
+    lookup_thread (remove_thread cm r) r' = lookup_thread cm r'.
 Proof.
-  intros. unfold cs_with_comment. simpl.
-  apply put_then_lookup.
+  induction cm as [| [k t] rest IH]; intros r r' Hne; simpl.
+  - reflexivity.
+  - destruct (cellref_eqb r k) eqn:Hrk.
+    + rewrite IH by exact Hne.
+      apply cellref_eqb_sound in Hrk. subst k.
+      rewrite Hne. reflexivity.
+    + simpl. destruct (cellref_eqb r' k); [reflexivity | apply IH; exact Hne].
+Qed.
+
+(* A comment on one cell leaves every other cell's thread alone. *)
+Theorem add_leaves_others :
+  forall cm r r' c, cellref_eqb r' r = false ->
+    thread_of (add_comment cm r c) r' = thread_of cm r'.
+Proof.
+  intros cm r r' c Hne. unfold add_comment, thread_of. simpl.
+  rewrite Hne. rewrite remove_thread_other by exact Hne. reflexivity.
 Qed.

@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -259,6 +261,30 @@ inline int64_t g_drag_r = -1;
 
 // The event of the cell whose Selectable was just submitted, given
 // whether that Selectable reported a click.
+// The rectangle of the grid cell drawn last.
+inline ImVec2 g_last_cell_min{0, 0};
+inline ImVec2 g_last_cell_max{0, 0};
+
+// A small red triangle in the top-right corner of the grid cell drawn
+// last: the mark of a cell with comments.
+inline void comment_mark() {
+  const float s = 6.0f * size_scale();
+  const ImVec2 tr{g_last_cell_max.x, g_last_cell_min.y};
+  ImGui::GetWindowDrawList()->AddTriangleFilled(
+      {tr.x - s, tr.y}, tr, {tr.x, tr.y + s}, IM_COL32(220, 60, 60, 255));
+}
+
+// The name of the user running the program, from the environment.
+inline std::string user_name() {
+  for (const char* var : {"USER", "LOGNAME", "USERNAME"}) {
+    const char* v = std::getenv(var);
+    if (v != nullptr && *v != '\0') return v;
+  }
+  return "user";
+}
+
+inline int64_t time_now() { return static_cast<int64_t>(std::time(nullptr)); }
+
 inline std::pair<bool, std::pair<int64_t, int64_t>> hovered_cell() {
   return {g_hover_set, {g_hover_c, g_hover_r}};
 }
@@ -306,6 +332,8 @@ inline cell_event selectable_cell(int64_t c, int64_t r, bool selected,
                  ImGui::GetTextLineHeightWithSpacing()};
   ImVec2 start = ImGui::GetCursorScreenPos();
   bool clicked = ImGui::Selectable("##cell", selected, f, size);
+  g_last_cell_min = ImGui::GetItemRectMin();
+  g_last_cell_max = ImGui::GetItemRectMax();
   const cell_event ev = cell_interaction(c, r, clicked);
   if (!display.empty()) {
     ImGui::SetCursorScreenPos(start);
@@ -337,6 +365,8 @@ inline cell_event selectable_cell_formatted(
                  ImGui::GetTextLineHeightWithSpacing()};
   ImVec2 start = ImGui::GetCursorScreenPos();
   bool clicked = ImGui::Selectable("##cell_fmt", selected, f, size);
+  g_last_cell_min = ImGui::GetItemRectMin();
+  g_last_cell_max = ImGui::GetItemRectMax();
   const cell_event ev = cell_interaction(c, r, clicked);
   if (border) {
     ImVec2 a = start;
@@ -750,6 +780,7 @@ inline ImGuiKey named_key(const std::string& k) {
   if (k == "Delete")    return ImGuiKey_Delete;
   if (k == "Enter")     return ImGuiKey_Enter;
   if (k == "Space")     return ImGuiKey_Space;
+  if (k == "F2")        return ImGuiKey_F2;
   if (k == "F3")        return ImGuiKey_F3;
   return ImGuiKey_None;
 }

@@ -14,6 +14,7 @@ From Rocqsheet Require Import SaveLoad.
 From Rocqsheet Require Import Render.
 From Rocqsheet Require Import Shortcuts.
 From Rocqsheet Require Import RangeOps.
+From Rocqsheet Require Import Comments.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -114,6 +115,16 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
   (if rep_clicked then modal_open "Find / Replace" else Ret tt) ;;
   fn_clicked <- imgui_menu_item "Insert Function... (Shift+F3)" true ;;
   (if fn_clicked then modal_open "Insert Function" else Ret tt) ;;
+  (* Comments on the active cell. *)
+  cm_clicked <- imgui_menu_item "Comment... (Shift+F2)" has_sel ;;
+  (if cm_clicked then modal_open "Comment" else Ret tt) ;;
+  let commented :=
+    match ls_selected ls_m with
+    | Some r => has_comments (ls_comments ls_m) r
+    | None => false
+    end in
+  dc_clicked <- imgui_menu_item "Delete Comments" commented ;;
+  let ls_m' := cond_apply dc_clicked do_delete_comments ls_m in
   (* Sheet rename through the same modal framework, the prompt holding
      the sheet's name. *)
   ren_clicked <- imgui_menu_item "Rename Active Sheet..." true ;;
@@ -123,7 +134,7 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
   (* New RAND / RANDBETWEEN commits draw from a wall-clock-derived
      seed after this; existing cells keep their baked draws. *)
   rs_clicked <- imgui_menu_item "Reseed Randomness" true ;;
-  let ls_rs := cond_apply rs_clicked do_reseed ls_m in
+  let ls_rs := cond_apply rs_clicked do_reseed ls_m' in
   Ret ls_rs.
 
 (* Data menu: per-cell validation rules, sorting and Goal Seek. *)
