@@ -752,7 +752,7 @@ Definition set_newest_chart_text (cs : list Chart) (which : nat)
   end.
 
 (* K=col,row,time,author<TAB>text: a comment added at the end of the
-   cell's thread. *)
+   cell's thread.  The loader has unescaped the line already. *)
 Definition load_comment_line (ls : loop_state) (ln : PrimString.string)
   : loop_state :=
   let len := PrimString.length ln in
@@ -770,20 +770,19 @@ Definition load_comment_line (ls : loop_state) (ln : PrimString.string)
     | None => ls
     | Some t =>
       if in_grid col row then
-        let au := unescape_line (PrimString.sub ln p3 (PrimInt63.sub t p3)) in
-        let tx := unescape_line
-                    (PrimString.sub ln (PrimInt63.add t 1)
-                       (PrimInt63.sub len (PrimInt63.add t 1))) in
+        let au := PrimString.sub ln p3 (PrimInt63.sub t p3) in
+        let tx := PrimString.sub ln (PrimInt63.add t 1)
+                    (PrimInt63.sub len (PrimInt63.add t 1)) in
         set_comments ls (add_comment (ls_comments ls) (ref_of_z col row) (au, tm, tx))
       else ls
     end
   end end end.
 
-(* T=title, U=x-axis label, Y=y-axis label of the chart loaded last. *)
+(* T=title, U=x-axis label, Y=y-axis label of the chart loaded last.
+   The loader has unescaped the line already. *)
 Definition load_chart_text_line (ls : loop_state) (ln : PrimString.string)
     (which : nat) : loop_state :=
-  let t := unescape_line
-             (PrimString.sub ln 2 (PrimInt63.sub (PrimString.length ln) 2)) in
+  let t := PrimString.sub ln 2 (PrimInt63.sub (PrimString.length ln) 2) in
   with_tables ls (ls_formats ls) (set_newest_chart_text (ls_charts ls) which t)
     (ls_merges ls) (ls_validation ls) (ls_col_widths ls).
 

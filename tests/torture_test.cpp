@@ -1751,7 +1751,7 @@ void test_new_chart() {
 
   auto ls = empty_book();
   const auto made = Edit::do_add_chart(ls, "A1:A3", Charts::chart_kind_of_z(5),
-                                       "Sales", "Month", "Units");
+                                       "Sales\\n", "Month", "Units");
   check("chart/added", made.has_value());
   if (!made.has_value()) return;
   auto back = SaveLoad::load_text(State::initial_loop_state,
@@ -1760,7 +1760,7 @@ void test_new_chart() {
   list_helpers::list_to_vec(back.ls_charts, cs);
   check("chart/kept by a save",
         !cs.empty() && cs[0].chart_kind == ChartKind::e_CHARTHISTOGRAM &&
-            cs[0].chart_title == "Sales" && cs[0].chart_xlabel == "Month" &&
+            cs[0].chart_title == "Sales\\n" && cs[0].chart_xlabel == "Month" &&
             cs[0].chart_ylabel == "Units");
   std::vector<Chart> before, undone;
   list_helpers::list_to_vec(ls.ls_charts, before);
@@ -1816,7 +1816,7 @@ void test_comments() {
   };
   auto ls = State::select_cell(empty_book(), S::CellRef{1, 1});
   ls = Edit::do_add_comment(ls, "alice", 93840, "first\nline two");
-  ls = Edit::do_add_comment(ls, "bob", 93900, "re:\tok");
+  ls = Edit::do_add_comment(ls, "bob", 93900, "re:\tok in C:\\data\\n");
   ls = Edit::do_add_comment(ls, "carol", 93960, "   ");
   const auto t = thread(ls, 1, 1);
   check("comments/thread", t.size() == 2 && t[0].first.first == "alice" &&
@@ -1824,7 +1824,7 @@ void test_comments() {
   check("comments/tooltip",
         Render::cell_tip(ls, S::CellRef{1, 1}) ==
             "alice, 1970-01-02 02:04 UTC: first\nline two\n"
-            "bob, 1970-01-02 02:05 UTC: re:\tok");
+            "bob, 1970-01-02 02:05 UTC: re:\tok in C:\\data\\n");
   auto back = SaveLoad::load_text(State::initial_loop_state,
                                   SaveLoad::build_save_string(ls), "t.txt");
   check("comments/kept by a save", thread(back, 1, 1) == t);
