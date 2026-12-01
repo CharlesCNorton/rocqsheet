@@ -1769,6 +1769,38 @@ void test_new_chart() {
              .has_value());
 }
 
+// The pages follow the paper: 100 rows take three US Letter or A4
+// pages and two US Legal ones; the Print Preview window draws them.
+void test_print_preview() {
+  namespace P = prefs_helpers;
+  check("paper/pref", P::parse("paper=1\n").paper == 1 &&
+                          P::parse("paper=3\n").paper == 0);
+  auto ls = empty_book();
+  for (int64_t r = 0; r < 100; ++r)
+    ls = Edit::commit_to(ls, S::CellRef{0, r}, std::to_string(r));
+  auto pages = [&](int64_t w, int64_t h) {
+    std::vector<pdf_helpers::PdfPageEntries> ps;
+    list_helpers::list_to_vec(Render::pdf_pages_on(w, h, ls), ps);
+    return ps.size();
+  };
+  check("pages/letter", pages(612, 792) == 3);
+  check("pages/a4", pages(595, 842) == 3);
+  check("pages/legal", pages(612, 1008) == 2);
+
+  begin_widget_context();
+  pdf_helpers::set_preview_open(true);
+  const auto all = Render::pdf_pages_on(612, 792, ls);
+  widget_frame([&] {});
+  ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+  ImGui::NewFrame();
+  pdf_helpers::print_preview(all, 612, 792);
+  ImGui::Render();
+  check("preview/window", pdf_helpers::preview_open() &&
+                              ImGui::FindWindowByName("Print Preview") != nullptr);
+  pdf_helpers::set_preview_open(false);
+  ImGui::DestroyContext();
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -1917,6 +1949,7 @@ int main() {
   test_cell_tips();
   test_hovered_cell();
   test_new_chart();
+  test_print_preview();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

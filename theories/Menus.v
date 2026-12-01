@@ -58,6 +58,8 @@ Definition file_menu (ls : loop_state) : itree imguiE loop_state :=
   ls2b <- (if import_csv_clicked then do_import_csv ls2a else Ret ls2a) ;;
   pdf_clicked <- imgui_menu_item "Export to PDF" true ;;
   ls3 <- (if pdf_clicked then do_pdf_export ls2b else Ret ls2b) ;;
+  pv_clicked <- imgui_menu_item "Print Preview" true ;;
+  (if pv_clicked then preview_set_open true else Ret tt) ;;
   csv_clicked <- imgui_menu_item "Export to CSV (formula bar = path)" true ;;
   ls4 <- (if csv_clicked then do_export_csv ls3 else Ret ls3) ;;
   html_clicked <- imgui_menu_item "Export to HTML (formula bar = path)" true ;;

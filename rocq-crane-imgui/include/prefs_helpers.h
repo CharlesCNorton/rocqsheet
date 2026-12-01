@@ -1,8 +1,9 @@
 // Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License.
 //
-// Per-user display preferences, persisted at ~/.config/rocqsheet/config
-// as "key=value" lines: the colour theme, the text size, the UI scale
-// and the accessibility mode.  They belong to the user, not the
+// Per-user preferences, persisted at ~/.config/rocqsheet/config as
+// "key=value" lines: the colour theme, the text size, the UI scale,
+// the accessibility mode and the paper size printing uses (0 US
+// Letter, 1 A4, 2 US Legal).  They belong to the user, not the
 // workbook, so the save file does not carry them.
 //
 // Themes: 0 light, 1 dark, 2 high-contrast light, 3 high-contrast
@@ -36,6 +37,7 @@ struct Prefs {
   int64_t font_px = 13;
   int64_t ui_scale = 100;
   int64_t accessible = 0;
+  int64_t paper = 0;
   bool operator==(const Prefs&) const = default;
 };
 
@@ -51,6 +53,7 @@ inline bool set_field(Prefs& p, const std::string& key, long long v) {
   if (key == "font_px" && v >= 8 && v <= 40) { p.font_px = v; return true; }
   if (key == "ui_scale" && v >= 50 && v <= 300) { p.ui_scale = v; return true; }
   if (key == "accessible" && (v == 0 || v == 1)) { p.accessible = v; return true; }
+  if (key == "paper" && v >= 0 && v <= 2) { p.paper = v; return true; }
   return false;
 }
 
@@ -75,7 +78,8 @@ inline std::string serialize(const Prefs& p) {
   return "theme=" + std::to_string(p.theme) + "\n" +
          "font_px=" + std::to_string(p.font_px) + "\n" +
          "ui_scale=" + std::to_string(p.ui_scale) + "\n" +
-         "accessible=" + std::to_string(p.accessible) + "\n";
+         "accessible=" + std::to_string(p.accessible) + "\n" +
+         "paper=" + std::to_string(p.paper) + "\n";
 }
 
 // The text size and UI scale in effect, accessibility mode included.
@@ -195,27 +199,28 @@ inline void load() {
   imgui_helpers::g_before_frame = before_frame;
 }
 
-// The preference [key]: the stored "theme", "font_px", "ui_scale" and
-// "accessible", or the text size and scale in effect, "text_px" and
-// "scale_pct".
+// The preference [key]: the stored "theme", "font_px", "ui_scale",
+// "accessible" and "paper", or the text size and scale in effect,
+// "text_px" and "scale_pct".
 inline int64_t pref(const std::string& key) {
   if (key == "theme") return g_prefs.theme;
   if (key == "font_px") return g_prefs.font_px;
   if (key == "ui_scale") return g_prefs.ui_scale;
   if (key == "accessible") return g_prefs.accessible;
+  if (key == "paper") return g_prefs.paper;
   if (key == "text_px") return base_font_px(g_prefs);
   if (key == "scale_pct") return scale_pct(g_prefs);
   return 0;
 }
 
 // Set the stored preference [key] to [v] when [v] is in its range,
-// restyle, and save.
+// restyle when it is a display preference, and save.
 inline void set_pref(const std::string& key, int64_t v) {
   Prefs next = g_prefs;
   if (!set_field(next, key, v) || next == g_prefs) return;
   const float old_px = font_px(g_prefs);
   g_prefs = next;
-  apply_style();
+  if (key != "paper") apply_style();
   if (font_px(g_prefs) != old_px) g_fonts_dirty = true;
   save();
 }

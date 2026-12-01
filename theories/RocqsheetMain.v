@@ -67,6 +67,7 @@ Definition process_frame (ls : loop_state) : itree imguiE (bool * loop_state) :=
     imgui_begin_window "Charts" ;;
     render_charts ls4b ;;
     imgui_end_window ;;
+    render_print_preview ls4b ;;
     ls5 <- handle_shortcuts ls4b ;;
     (* 30-second autosave of a dirty workbook. *)
     ls6 <- do_autosave ls5 ;;

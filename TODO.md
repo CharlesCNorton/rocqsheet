@@ -32,4 +32,3 @@
 30. Add hyperlink cells: a `CHyperlink : PrimString.string -> PrimString.string -> Cell` constructor (display text, URL); Ctrl-click opens via the OS handler — currently URLs are inert text.
 31. Locale-aware number formatting: `format_z` / `format_float` consult `ls_locale` for thousands separator, decimal separator, currency symbol, percent symbol, and minus-sign convention — currently `format_z` always emits `1234.56` regardless of locale.
 32. Make string ops UTF-8 aware: `LEN` counts Unicode codepoints and `SUBSTR` cuts at codepoint boundaries (never mid-byte) — currently `PrimString` is byte-oriented and `LEN("é") = 2`.
-33. Build a Print Preview window: render the same range that PDF Export would emit, but inside an ImGui sub-window with page-by-page navigation and a paper-size selector — currently the only way to see the printable output is to open the emitted PDF.

@@ -135,6 +135,10 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   its sheet, cells and name, to where the tab is dropped.
   Right-clicking a tab, or the Edit menu's Rename Active Sheet, opens a
   prompt holding the sheet's name; Enter or OK renames the sheet.
+* The File menu's Export to PDF writes `rocqsheet.pdf`, and its Print
+  Preview shows the same pages one at a time.  The preview's paper
+  choice, US Letter, A4 or US Legal, sets how many rows and columns go
+  on a page for both, and is kept per user.
 * The View menu's Theme submenu switches between light, dark and two
   high-contrast themes.  Its Text Size submenu steps the text size,
   sets the UI scale, which enlarges the text with every padding and

@@ -139,12 +139,13 @@ Inductive imguiE : Type -> Type :=
      and the x-axis label under the plot. *)
   | EChartRender      : Z -> list Z -> PrimString.string ->
                         PrimString.string -> PrimString.string -> imguiE unit
-  (* Emit a PDF 1.4 file at [path].  Each page is a flat list of
-     (x, y, text) tuples in PDF coordinates already, so the C++ side
-     never needs to know the spreadsheet's [Cell] layout.  Returns
-     [true] on successful write. *)
+  (* Emit a PDF 1.4 file at [path] with pages of the given width and
+     height in points.  Each page is a flat list of (x, y, text) tuples
+     in PDF coordinates already, so the C++ side never needs to know
+     the spreadsheet's [Cell] layout.  Returns [true] on successful
+     write. *)
   | EPdfEmit          : list (list (Z * Z * PrimString.string))
-                        -> PrimString.string -> imguiE bool
+                        -> PrimString.string -> Z -> Z -> imguiE bool
   (* Release this process's lock on document [path]. *)
   | EFileUnlock       : PrimString.string -> imguiE unit
   (* The status-bar text cached for revision [rev]: (true, text) when
@@ -169,7 +170,8 @@ Inductive imguiE : Type -> Type :=
   (* A display preference, kept per user outside the workbook, by key:
      "theme" (0 light, 1 dark, 2 high-contrast light, 3 high-contrast
      dark), "font_px" (the text size in pixels at 100% scale),
-     "ui_scale" (a percentage) and "accessible" (0 or 1); reading
+     "ui_scale" (a percentage), "accessible" (0 or 1) and "paper"
+     (0 US Letter, 1 A4, 2 US Legal); reading
      "text_px" or "scale_pct" gives the text size or scale in effect,
      which accessibility mode raises to at least 18 px and 125%.  A
      value outside the key's range is not stored. *)
@@ -225,7 +227,15 @@ Inductive imguiE : Type -> Type :=
      [EChartRender]; (false, _) otherwise. *)
   | EModalChartWizard : imguiE (bool * (PrimString.string * (Z *
                           (PrimString.string *
-                           (PrimString.string * PrimString.string))))).
+                           (PrimString.string * PrimString.string)))))
+  (* Whether the Print Preview window is open, and opening or closing
+     it. *)
+  | EPreviewOpen      : imguiE bool
+  | EPreviewSetOpen   : bool -> imguiE unit
+  (* The Print Preview window over the pages, laid out as for
+     [EPdfEmit], on paper of the given width and height in points. *)
+  | EPrintPreview     : list (list (Z * Z * PrimString.string)) ->
+                        Z -> Z -> imguiE unit.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -343,8 +353,8 @@ Definition imgui_chart_render (kind : Z) (values : list Z)
                               (title xlabel ylabel : PrimString.string)
   : itree imguiE unit := trigger (EChartRender kind values title xlabel ylabel).
 Definition imgui_pdf_emit (pages : list (list (Z * Z * PrimString.string)))
-                          (path : PrimString.string)
-  : itree imguiE bool := trigger (EPdfEmit pages path).
+                          (path : PrimString.string) (pw ph : Z)
+  : itree imguiE bool := trigger (EPdfEmit pages path pw ph).
 Definition file_unlock (path : PrimString.string) : itree imguiE unit :=
   trigger (EFileUnlock path).
 Definition status_lookup (rev : Z)
@@ -396,6 +406,12 @@ Definition modal_chart_wizard
                    (PrimString.string *
                     (PrimString.string * PrimString.string))))) :=
   trigger EModalChartWizard.
+Definition preview_open : itree imguiE bool := trigger EPreviewOpen.
+Definition preview_set_open (b : bool) : itree imguiE unit :=
+  trigger (EPreviewSetOpen b).
+Definition print_preview (pages : list (list (Z * Z * PrimString.string)))
+    (pw ph : Z) : itree imguiE unit :=
+  trigger (EPrintPreview pages pw ph).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -467,7 +483,7 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::fbar_ref_label(%a0)"
     "imgui_helpers::tab_bar_select(%a0, %a1, %a2)"
     "chart_helpers::chart_render(%a0, %a1, %a2, %a3, %a4)"
-    "pdf_helpers::emit_pdf(%a0, %a1)"
+    "pdf_helpers::emit_pdf(%a0, %a1, %a2, %a3)"
     "imgui_helpers::file_unlock(%a0)"
     "imgui_helpers::status_lookup(%a0)"
     "imgui_helpers::status_store(%a0, %a1)"
@@ -490,7 +506,10 @@ Crane Extract Inductive imguiE => ""
     "modal_helpers::notice(%a0)"
     "imgui_helpers::hovered_cell()"
     "imgui_helpers::tooltip(%a0)"
-    "modal_helpers::chart_wizard()" ]
+    "modal_helpers::chart_wizard()"
+    "pdf_helpers::preview_open()"
+    "pdf_helpers::set_preview_open(%a0)"
+    "pdf_helpers::print_preview(%a0, %a1, %a2)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -612,7 +631,7 @@ Crane Extract Inlined Constant imgui_tab_bar_select =>
 Crane Extract Inlined Constant imgui_chart_render =>
   "chart_helpers::chart_render(%a0, %a1, %a2, %a3, %a4)" From "imgui_helpers.h".
 Crane Extract Inlined Constant imgui_pdf_emit =>
-  "pdf_helpers::emit_pdf(%a0, %a1)" From "imgui_helpers.h".
+  "pdf_helpers::emit_pdf(%a0, %a1, %a2, %a3)" From "imgui_helpers.h".
 Crane Extract Inlined Constant file_unlock =>
   "imgui_helpers::file_unlock(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant status_lookup =>
@@ -659,3 +678,9 @@ Crane Extract Inlined Constant imgui_tooltip =>
   "imgui_helpers::tooltip(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant modal_chart_wizard =>
   "modal_helpers::chart_wizard()" From "modal_helpers.h".
+Crane Extract Inlined Constant preview_open =>
+  "pdf_helpers::preview_open()" From "imgui_helpers.h".
+Crane Extract Inlined Constant preview_set_open =>
+  "pdf_helpers::set_preview_open(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant print_preview =>
+  "pdf_helpers::print_preview(%a0, %a1, %a2)" From "imgui_helpers.h".

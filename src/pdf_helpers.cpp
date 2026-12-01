@@ -3,7 +3,11 @@
 #include "pdf_helpers.h"
 #include "rocqsheet.h"
 #include "list_helpers.h"
+#include "prefs_helpers.h"
 
+#include <imgui.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -16,8 +20,6 @@ namespace pdf_helpers {
 
 namespace {
 
-constexpr double PAGE_W = 612.0;
-constexpr double PAGE_H = 792.0;
 constexpr double FONT_SIZE = 9.0;
 
 std::string pdf_escape(const std::string& s) {
@@ -62,8 +64,8 @@ std::string build_content_stream(const PdfPageEntries& page) {
 
 }  // namespace
 
-bool emit_pdf(const List<PdfPageEntries>& pages_list,
-              const std::string& path) {
+bool emit_pdf(const List<PdfPageEntries>& pages_list, const std::string& path,
+              int64_t page_w, int64_t page_h) {
   std::vector<PdfPageEntries> pages;
   list_helpers::list_to_vec(pages_list, pages);
   if (pages.empty()) return false;
@@ -97,7 +99,7 @@ bool emit_pdf(const List<PdfPageEntries>& pages_list,
     record();
     f << (4 + 2 * i)
       << " 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "
-      << PAGE_W << " " << PAGE_H
+      << page_w << " " << page_h
       << "] /Resources << /Font << /F1 3 0 R >> >> /Contents "
       << (5 + 2 * i) << " 0 R >>\nendobj\n";
 
@@ -123,6 +125,74 @@ bool emit_pdf(const List<PdfPageEntries>& pages_list,
     << static_cast<long long>(xref_offset) << "\n%%EOF\n";
 
   return f.good();
+}
+
+namespace {
+bool g_preview_open = false;
+int g_preview_page = 0;
+}  // namespace
+
+bool preview_open() { return g_preview_open; }
+
+void set_preview_open(bool open) {
+  g_preview_open = open;
+  if (open) g_preview_page = 0;
+}
+
+void print_preview(const List<PdfPageEntries>& pages_list, int64_t page_w,
+                   int64_t page_h) {
+  if (!g_preview_open) return;
+  std::vector<PdfPageEntries> pages;
+  list_helpers::list_to_vec(pages_list, pages);
+  const float k = ImGui::GetFontSize() / 13.0f;
+  ImGui::SetNextWindowSize(ImVec2(520.0f * k, 640.0f * k),
+                           ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("Print Preview", &g_preview_open)) {
+    ImGui::End();
+    return;
+  }
+  static const char* const papers[] = {"US Letter", "A4", "US Legal"};
+  int paper = static_cast<int>(prefs_helpers::pref("paper"));
+  ImGui::SetNextItemWidth(140.0f * k);
+  if (ImGui::Combo("Paper", &paper, papers, 3))
+    prefs_helpers::set_pref("paper", paper);
+  const int count = std::max<int>(1, static_cast<int>(pages.size()));
+  g_preview_page = std::clamp(g_preview_page, 0, count - 1);
+  ImGui::SameLine();
+  if (ImGui::Button("< Prev") && g_preview_page > 0) --g_preview_page;
+  ImGui::SameLine();
+  ImGui::Text("Page %d of %d", g_preview_page + 1, count);
+  ImGui::SameLine();
+  if (ImGui::Button("Next >") && g_preview_page + 1 < count) ++g_preview_page;
+
+  // The page, scaled to fit what is left of the window, white with a
+  // border, and each entry's text where the PDF puts its baseline.
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const float pw = static_cast<float>(page_w);
+  const float ph = static_cast<float>(page_h);
+  const float scale = std::max(0.05f, std::min(avail.x / pw, avail.y / ph));
+  const ImVec2 o = ImGui::GetCursorScreenPos();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(o, {o.x + pw * scale, o.y + ph * scale},
+                    IM_COL32(255, 255, 255, 255));
+  dl->AddRect(o, {o.x + pw * scale, o.y + ph * scale},
+              IM_COL32(120, 120, 120, 255));
+  if (!pages.empty()) {
+    std::vector<PdfTextEntry> entries;
+    list_helpers::list_to_vec(pages[static_cast<size_t>(g_preview_page)],
+                              entries);
+    const float size = static_cast<float>(FONT_SIZE) * scale;
+    for (const auto& e : entries) {
+      if (e.second.empty()) continue;
+      const float x = o.x + static_cast<float>(e.first.first) * scale;
+      const float y = o.y + (ph - static_cast<float>(e.first.second)) * scale -
+                      size;
+      dl->AddText(ImGui::GetFont(), size, {x, y}, IM_COL32(0, 0, 0, 255),
+                  e.second.c_str());
+    }
+  }
+  ImGui::Dummy(ImVec2(pw * scale, ph * scale));
+  ImGui::End();
 }
 
 }  // namespace pdf_helpers

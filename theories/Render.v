@@ -579,26 +579,41 @@ Definition render_status_bar (ls : loop_state) : itree imguiE unit :=
     status_store (ls_rev ls) t ;;
     imgui_text (PrimString.cat (selection_text ls) t).
 
-(* ----- PDF export ------------------------------------------ *)
-(* The used rectangle of the active sheet on US Letter pages, eight
-   columns by 45 rows to a page; the pages run down each band of eight
+(* ----- PDF export and print preview ------------------------- *)
+(* The used rectangle of the active sheet on pages of the chosen
+   paper, as many 64-point columns and 16-point rows as fit inside
+   half-inch margins: eight columns by 45 rows on US Letter, 8 by 48
+   on A4 and 8 by 58 on US Legal.  The pages run down each band of
    columns and then on to the next band.  Each cell shows the text the
    grid shows. *)
 
-Definition pdf_page_h : Z := 792%Z.
 Definition pdf_margin : Z := 36%Z.
 Definition pdf_cell_w : Z := 64%Z.
 Definition pdf_cell_h : Z := 16%Z.
-Definition pdf_cols_per_page : nat := 8.
-Definition pdf_rows_per_page : nat := 45.
+
+(* The width and height in points of paper [p]: 0 US Letter, 1 A4,
+   2 US Legal. *)
+Definition paper_size (p : Z) : Z * Z :=
+  if Z.eqb p 1 then (595%Z, 842%Z)
+  else if Z.eqb p 2 then (612%Z, 1008%Z)
+  else (612%Z, 792%Z).
+
+Definition fits (len unit : Z) : nat :=
+  Z.to_nat (Z.div (Z.sub len (Z.mul 2 pdf_margin)) unit).
+
+Lemma pages_per_paper :
+  map (fun p => (fits (fst (paper_size p)) pdf_cell_w,
+                 fits (snd (paper_size p)) pdf_cell_h)) [0; 1; 2]%Z
+  = [(8, 45); (8, 48); (8, 58)]%nat.
+Proof. vm_compute. reflexivity. Qed.
 
 Definition pdf_text_of_cell (ls : loop_state) (r : CellRef) : PrimString.string :=
   fst (cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
                     (ls_formats ls) r).
 
-(* Row [r] of the page whose top-left cell is (c0, r0): [count] cells
-   from column [c]. *)
-Fixpoint pdf_page_row (ls : loop_state) (c0 r0 c count r : nat)
+(* Row [r] of the page whose top-left cell is (c0, r0), on paper [ph]
+   points high: [count] cells from column [c]. *)
+Fixpoint pdf_page_row (ls : loop_state) (ph : Z) (c0 r0 c count r : nat)
     (acc : list (Z * Z * PrimString.string))
   : list (Z * Z * PrimString.string) :=
   match count with
@@ -609,60 +624,74 @@ Fixpoint pdf_page_row (ls : loop_state) (c0 r0 c count r : nat)
       if PrimInt63.eqb (PrimString.length txt) 0 then acc
       else
         let x := Z.add pdf_margin (Z.mul (Z.of_nat (c - c0)) pdf_cell_w) in
-        let y := Z.sub (Z.sub pdf_page_h pdf_margin)
+        let y := Z.sub (Z.sub ph pdf_margin)
                        (Z.mul (Z.add (Z.of_nat (r - r0)) 1) pdf_cell_h) in
         (x, y, txt) :: acc in
-    pdf_page_row ls c0 r0 (S c) count' r acc'
+    pdf_page_row ls ph c0 r0 (S c) count' r acc'
   end.
 
-Fixpoint pdf_page_rows (ls : loop_state) (c0 r0 cols r count : nat)
+Fixpoint pdf_page_rows (ls : loop_state) (ph : Z) (c0 r0 cols r count : nat)
     (acc : list (Z * Z * PrimString.string))
   : list (Z * Z * PrimString.string) :=
   match count with
   | O => acc
   | S count' =>
-    pdf_page_rows ls c0 r0 cols (S r) count'
-      (pdf_page_row ls c0 r0 c0 cols r acc)
+    pdf_page_rows ls ph c0 r0 cols (S r) count'
+      (pdf_page_row ls ph c0 r0 c0 cols r acc)
   end.
 
 (* The pages of the band of [cols] columns from column [c0], starting
-   at row [r0] with [rows_left] rows to go. *)
-Fixpoint pdf_band (ls : loop_state) (c0 cols r0 rows_left fuel : nat)
+   at row [r0] with [rows_left] rows to go, [per_page] rows to a page. *)
+Fixpoint pdf_band (ls : loop_state) (ph : Z) (per_page c0 cols r0 rows_left fuel : nat)
   : list (list (Z * Z * PrimString.string)) :=
   match fuel with
   | O => []
   | S fuel' =>
     if Nat.eqb rows_left 0 then []
     else
-      let n := Nat.min pdf_rows_per_page rows_left in
-      pdf_page_rows ls c0 r0 cols r0 n []
-        :: pdf_band ls c0 cols (r0 + n) (rows_left - n) fuel'
+      let n := Nat.min per_page rows_left in
+      pdf_page_rows ls ph c0 r0 cols r0 n []
+        :: pdf_band ls ph per_page c0 cols (r0 + n) (rows_left - n) fuel'
   end.
 
-Fixpoint pdf_bands (ls : loop_state) (c0 cols_left rows fuel : nat)
+Fixpoint pdf_bands (ls : loop_state) (pw ph : Z) (c0 cols_left rows fuel : nat)
   : list (list (Z * Z * PrimString.string)) :=
   match fuel with
   | O => []
   | S fuel' =>
     if Nat.eqb cols_left 0 then []
     else
-      let n := Nat.min pdf_cols_per_page cols_left in
-      pdf_band ls c0 n 0 rows 200
-        ++ pdf_bands ls (c0 + n) (cols_left - n) rows fuel'
+      let n := Nat.min (fits pw pdf_cell_w) cols_left in
+      pdf_band ls ph (fits ph pdf_cell_h) c0 n 0 rows 200
+        ++ pdf_bands ls pw ph (c0 + n) (cols_left - n) rows fuel'
   end.
 
-(* The pages of the used rectangle; an empty sheet prints one blank
-   page. *)
-Definition pdf_pages (ls : loop_state) : list (list (Z * Z * PrimString.string)) :=
+(* The pages of the used rectangle on paper [pw] by [ph] points; an
+   empty sheet prints one blank page. *)
+Definition pdf_pages_on (pw ph : Z) (ls : loop_state)
+  : list (list (Z * Z * PrimString.string)) :=
   let '(rows, cols) := used_extent (ls_sheet ls) in
-  match pdf_bands ls 0 (nat_of_int cols) (nat_of_int rows) 260 with
+  match pdf_bands ls pw ph 0 (nat_of_int cols) (nat_of_int rows) 260 with
   | [] => [[]]
   | ps => ps
   end.
 
 Definition pdf_path : PrimString.string := "rocqsheet.pdf".
 
+(* Write the pages to [pdf_path] on the paper the preference names. *)
 Definition do_pdf_export (ls : loop_state) : itree imguiE loop_state :=
-  ok <- imgui_pdf_emit (pdf_pages ls) pdf_path ;;
+  p <- pref_get "paper" ;;
+  let '(pw, ph) := paper_size p in
+  ok <- imgui_pdf_emit (pdf_pages_on pw ph ls) pdf_path pw ph ;;
   (if ok then Ret tt else modal_open "Save failed") ;;
   Ret ls.
+
+(* The Print Preview window, while it is open, over the pages PDF
+   export would write. *)
+Definition render_print_preview (ls : loop_state) : itree imguiE unit :=
+  open_ <- preview_open ;;
+  if open_ then
+    p <- pref_get "paper" ;;
+    let '(pw, ph) := paper_size p in
+    print_preview (pdf_pages_on pw ph ls) pw ph
+  else Ret tt.

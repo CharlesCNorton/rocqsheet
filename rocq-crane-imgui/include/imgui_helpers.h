@@ -44,8 +44,12 @@ void chart_render(int64_t kind, const List<int64_t>& values,
 namespace pdf_helpers {
 using PdfTextEntry = std::pair<std::pair<int64_t, int64_t>, std::string>;
 using PdfPageEntries = List<PdfTextEntry>;
-bool emit_pdf(const List<PdfPageEntries>& pages,
-              const std::string& path);
+bool emit_pdf(const List<PdfPageEntries>& pages, const std::string& path,
+              int64_t page_w, int64_t page_h);
+bool preview_open();
+void set_preview_open(bool open);
+void print_preview(const List<PdfPageEntries>& pages, int64_t page_w,
+                   int64_t page_h);
 }  // namespace pdf_helpers
 
 namespace imgui_helpers {

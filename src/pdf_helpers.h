@@ -25,8 +25,20 @@ namespace pdf_helpers {
 using PdfTextEntry = std::pair<std::pair<int64_t, int64_t>, std::string>;
 using PdfPageEntries = List<PdfTextEntry>;
 
-bool emit_pdf(const List<PdfPageEntries>& pages,
-              const std::string& path);
+// Write [pages] to [path] as a PDF with pages [page_w] by [page_h]
+// points.
+bool emit_pdf(const List<PdfPageEntries>& pages, const std::string& path,
+              int64_t page_w, int64_t page_h);
+
+// Whether the Print Preview window is open, and opening or closing it.
+bool preview_open();
+void set_preview_open(bool open);
+
+// The Print Preview window over [pages], [page_w] by [page_h] points:
+// one page at a time, drawn to fit the window, with a paper-size choice
+// that sets the "paper" preference and buttons to page through.
+void print_preview(const List<PdfPageEntries>& pages, int64_t page_w,
+                   int64_t page_h);
 
 }  // namespace pdf_helpers
 
