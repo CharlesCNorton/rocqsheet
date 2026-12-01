@@ -1385,6 +1385,16 @@ void test_clipboard_blocks() {
         RangeOps::moved_text(0, S::CellRef{1, 2}, "=A1*2", 0, 2) == "=A3*2");
 }
 
+// The display preferences round-trip through the config text, which
+// ignores unknown keys and out-of-range values.
+void test_prefs() {
+  auto p = prefs_helpers::parse("theme=3\nunknown=9\n");
+  check("prefs/theme", p.theme == 3);
+  check("prefs/round trip",
+        prefs_helpers::parse(prefs_helpers::serialize(p)).theme == 3);
+  check("prefs/out of range", prefs_helpers::parse("theme=7\n").theme == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -1426,6 +1436,7 @@ int main() {
   test_range_selection();
   test_range_ops();
   test_clipboard_blocks();
+  test_prefs();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

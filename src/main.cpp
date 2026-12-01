@@ -10,6 +10,7 @@
 #include "imgui_helpers.h"
 #include "eval_iter.h"
 #include "float_text_helpers.h"
+#include "prefs_helpers.h"
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -325,7 +326,8 @@ int main(int argc, char** argv) {
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
-  ImGui::StyleColorsDark();
+  // The user's display preferences, the colour theme among them.
+  prefs_helpers::load();
   ImGui_ImplGlfw_InitForOpenGL(win, true);
   ImGui_ImplOpenGL3_Init("#version 330 core");
 

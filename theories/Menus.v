@@ -134,7 +134,17 @@ Definition data_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls3 := cond_apply desc_clicked (do_sort true) ls2 in
   Ret ls3.
 
-(* View menu: Show Formulas + Auto-Recalc toggles, Zoom controls. *)
+(* One entry of the Theme menu: ticked when [k] is the current theme
+   [cur]; choosing it makes [k] the theme. *)
+Definition theme_item (cur k : Z) (name : PrimString.string)
+  : itree imguiE unit :=
+  clicked <- imgui_menu_item
+               (PrimString.cat (if Z.eqb cur k then "[x] " else "[ ] ") name)
+               true ;;
+  if clicked then theme_set k else Ret tt.
+
+(* View menu: Show Formulas + Auto-Recalc toggles, Zoom controls,
+   freeze panes, column width and the colour theme. *)
 Definition view_menu (ls : loop_state) : itree imguiE loop_state :=
   let sf_label :=
     if ls_show_formulas ls
@@ -166,6 +176,17 @@ Definition view_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls7 := cond_apply unf_clicked do_unfreeze ls6 in
   cw_clicked <- imgui_menu_item "Set Column Width..." has_sel ;;
   (if cw_clicked then modal_open "Column Width" else Ret tt) ;;
+  (* The colour theme is the user's preference, kept outside the
+     workbook. *)
+  theme_open <- imgui_begin_menu "Theme" ;;
+  (if theme_open then
+     cur <- theme_get ;;
+     theme_item cur 0%Z "Light" ;;
+     theme_item cur 1%Z "Dark" ;;
+     theme_item cur 2%Z "High Contrast Light" ;;
+     theme_item cur 3%Z "High Contrast Dark" ;;
+     imgui_end_menu
+   else Ret tt) ;;
   Ret ls7.
 
 Definition render_menu_bar (ls : loop_state) : itree imguiE loop_state :=

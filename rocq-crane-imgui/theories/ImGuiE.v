@@ -157,7 +157,11 @@ Inductive imguiE : Type -> Type :=
   | EClipOriginSet    : PrimString.string -> int -> int -> imguiE unit
   (* Whether the text is the app's last copy, and the cell it was copied
      from. *)
-  | EClipOrigin       : PrimString.string -> imguiE (bool * (int * int)).
+  | EClipOrigin       : PrimString.string -> imguiE (bool * (int * int))
+  (* The colour theme, a user preference kept outside the workbook:
+     0 light, 1 dark, 2 high-contrast light, 3 high-contrast dark. *)
+  | EThemeGet         : imguiE Z
+  | EThemeSet         : Z -> imguiE unit.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -293,6 +297,8 @@ Definition clip_origin_set (t : PrimString.string) (c r : int)
   : itree imguiE unit := trigger (EClipOriginSet t c r).
 Definition clip_origin (t : PrimString.string)
   : itree imguiE (bool * (int * int)) := trigger (EClipOrigin t).
+Definition theme_get : itree imguiE Z := trigger EThemeGet.
+Definition theme_set (t : Z) : itree imguiE unit := trigger (EThemeSet t).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -373,9 +379,11 @@ Crane Extract Inductive imguiE => ""
     "modal_helpers::pending_open_get()"
     "imgui_helpers::shift_key_pressed(%a0)"
     "imgui_helpers::clip_origin_set(%a0, %a1, %a2)"
-    "imgui_helpers::clip_origin(%a0)" ]
+    "imgui_helpers::clip_origin(%a0)"
+    "prefs_helpers::theme()"
+    "prefs_helpers::set_theme(%a0)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
-       "autosave_helpers.h".
+       "autosave_helpers.h" "prefs_helpers.h".
 
 Crane Extract Inlined Constant glfw_should_close =>
   "imgui_helpers::should_close()" From "imgui_helpers.h".
@@ -514,3 +522,7 @@ Crane Extract Inlined Constant clip_origin_set =>
   "imgui_helpers::clip_origin_set(%a0, %a1, %a2)" From "imgui_helpers.h".
 Crane Extract Inlined Constant clip_origin =>
   "imgui_helpers::clip_origin(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant theme_get =>
+  "prefs_helpers::theme()" From "prefs_helpers.h".
+Crane Extract Inlined Constant theme_set =>
+  "prefs_helpers::set_theme(%a0)" From "prefs_helpers.h".

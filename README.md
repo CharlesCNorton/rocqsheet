@@ -109,6 +109,9 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   Ctrl+X copies it and clears it.  Ctrl+V pastes a block of cells from
   the active cell on, moving the references of formulas copied in this
   window as a copy does, and puts a single value in the formula bar.
+* The View menu's Theme submenu switches between light, dark and two
+  high-contrast themes; the choice is kept per user in
+  `~/.config/rocqsheet/config`.
 * Ctrl+S saves the document; Ctrl+O reopens it from disk, asking
   first when there are unsaved changes.  A dirty workbook is written
   to `<file>.autosave` every 30 seconds and offered for recovery on
