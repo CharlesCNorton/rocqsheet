@@ -598,18 +598,40 @@ Fixpoint show_expr_at (lvl : nat) (e : Expr) : PrimString.string :=
 
 Definition show_expr (e : Expr) : PrimString.string := show_expr_at 0 e.
 
+(* A text cell's source: the text when typing it back gives the same
+   text cell, otherwise a string-literal formula. *)
+Definition show_text (sv : PrimString.string) : PrimString.string :=
+  if plain_text_ok sv then sv else PrimString.cat "=" (str_literal sv).
+
+(* How a link is typed: the URL alone when it shows itself, otherwise
+   the label and then the URL in angle brackets. *)
+Definition link_text (d u : PrimString.string) : PrimString.string :=
+  if str_eqb d u then u
+  else PrimString.cat d (PrimString.cat " <" (PrimString.cat u ">")).
+
+(* Whether typing [txt] commits the link showing [d] and opening [u]. *)
+Definition link_text_ok (txt d u : PrimString.string) : bool :=
+  andb (negb (starts_with_eq txt))
+       (match plain_cell txt with
+        | CHyperlink d' u' => andb (str_eqb d d') (str_eqb u u')
+        | _ => false
+        end).
+
+(* A link's source, or its label as text for a link no typed text
+   makes, such as one whose label starts with '='. *)
+Definition show_link (d u : PrimString.string) : PrimString.string :=
+  if link_text_ok (link_text d u) d u then link_text d u else show_text d.
+
 Definition show_cell (c : Cell) : PrimString.string :=
   match c with
   | CEmpty   => ""
   | CLit n   => string_of_z n
   | CFloat f => float_to_literal f
-  | CStr sv  =>
-    (* Plain text when typing it back gives the same text cell,
-       otherwise a string-literal formula. *)
-    if plain_text_ok sv then sv else PrimString.cat "=" (str_literal sv)
+  | CStr sv  => show_text sv
   | CBool b  => if b then "TRUE" else "FALSE"
   | CForm e  => PrimString.cat "=" (show_expr e)
   | CDate d  => date_to_string d
+  | CHyperlink d u => show_link d u
   end.
 
 (* ----- Undo snapshots ----------------------------------------- *)
@@ -905,6 +927,7 @@ Definition cell_display (s : Sheet) (ms : MergeList) (errs : list CellRef)
     | CStr str => (str, false)
     | CBool b  => ((if b then "TRUE" else "FALSE"), false)
     | CDate d  => (date_to_string d, false)
+    | CHyperlink d _ => (d, false)
     | CForm e =>
       match eval_expr DEFAULT_FUEL (mark_visited empty_visited resolved) s e with
       | EVal v   => (format_z v nf, false)
@@ -914,6 +937,17 @@ Definition cell_display (s : Sheet) (ms : MergeList) (errs : list CellRef)
       | EErr     => (err_marker, true)
       | EFuel    => (fuel_marker, true)
       end
+    end.
+
+(* The URL of the link cell [r] shows, read through merges; empty when
+   [r] shows no link, or shows #PARSE. *)
+Definition cell_url (s : Sheet) (ms : MergeList) (errs : list CellRef)
+                    (r : CellRef) : PrimString.string :=
+  if mem_ref errs r then ""
+  else
+    match get_cell s (resolve ms r) with
+    | CHyperlink _ u => u
+    | _ => ""
     end.
 
 (* The formula bar's text for a cell: pending invalid input when there

@@ -1102,7 +1102,9 @@ void test_print_round_trip() {
       "=VLOOKUP(3,A1:C1,2,1)", "=#REF!+1", "=CONCAT(\"x\",TO_STR(A1))",
       "=A1/B1", "=-2.5*A1", "=IFERROR(1/0,-1)", "42", "-7", "2.5", "1e+21",
       "TRUE", "hello", "  spaced  ", "2026-06-04", "=\"123\"", "=\"=x\"",
-      "=TRUE", "=0.1+0.2", "-9223372036854775808"};
+      "=TRUE", "=0.1+0.2", "-9223372036854775808",
+      "Docs <https://example.com/a>", "https://example.com", "<mailto:a@b.org>",
+      "=\"https://example.com\""};
   for (const char* in : inputs) {
     auto ls1 = Edit::commit_to(base, at, in);
     if (State::lookup_edit(ls1.ls_edit_buf, at).has_value()) {
@@ -2008,6 +2010,103 @@ void test_format_cells() {
   ImGui::DestroyContext();
 }
 
+// The opener the link tests put in place of the system's: it records
+// the URL it is given.
+std::string g_opened;
+bool record_open(const std::string& url) {
+  g_opened = url;
+  return true;
+}
+
+// Text that spells a link commits as a link cell: the cell shows its
+// label, reads as that text in formulas, prints back to the text that
+// makes it, survives a save and load, exports its label to CSV and an
+// anchor to HTML, and hands its URL to the opener on a Ctrl+click.
+void test_links() {
+  const std::string url = "https://example.com/?a=1&b=2";
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "Docs <" + url + ">");
+  ls = Edit::commit_to(ls, S::CellRef{1, 0}, " https://example.com ");
+  ls = Edit::commit_to(ls, S::CellRef{2, 0}, "=CONCAT(A1, \"!\")");
+  ls = Edit::commit_to(ls, S::CellRef{3, 0}, "=LEN(B1)");
+  ls = Edit::commit_to(ls, S::CellRef{4, 0}, "javascript:alert(1)");
+  const S::Cell a1 = S::get_cell(ls.ls_sheet, S::CellRef{0, 0});
+  check("links/labelled",
+        std::holds_alternative<S::Cell::CHyperlink>(a1.v()) &&
+            std::get<S::Cell::CHyperlink>(a1.v()).d_a0 == "Docs" &&
+            std::get<S::Cell::CHyperlink>(a1.v()).d_a1 == url);
+  check("links/bare", src_at(ls, 1, 0) == "https://example.com");
+  check("links/source", src_at(ls, 0, 0) == "Docs <" + url + ">");
+  check("links/shows label", Render::shown_at(ls, 0, 0) == "Docs");
+  check("links/reads as text", Render::shown_at(ls, 2, 0) == "Docs!" &&
+                                   Render::shown_at(ls, 3, 0) == "19");
+  check("links/other schemes are text",
+        std::holds_alternative<S::Cell::CStr>(
+            S::get_cell(ls.ls_sheet, S::CellRef{4, 0}).v()));
+  check("links/label no text makes",
+        State::show_cell(S::Cell::chyperlink("=x", "https://example.com")) ==
+            "=\"=x\"");
+  check("links/tip", Render::cell_tip(ls, S::CellRef{0, 0}) ==
+                         url + "\nCtrl+click to open");
+  check("links/csv", Csv::to_csv(ls.ls_sheet) ==
+                         "Docs,https://example.com,Docs!,19,javascript:alert(1)\n");
+  check("links/html",
+        Html::to_html(ls).find(
+            "<td><a href=\"https://example.com/?a=1&amp;b=2\">Docs</a></td>") !=
+            std::string::npos);
+  const auto back = SaveLoad::load_text(State::initial_loop_state,
+                                        SaveLoad::build_save_string(ls), "t.txt");
+  check("links/save and load", src_at(back, 0, 0) == "Docs <" + url + ">" &&
+                                   src_at(back, 1, 0) == "https://example.com");
+
+  using imgui_helpers::url_openable;
+  check("links/openable", url_openable("https://a.b") &&
+                              url_openable("HTTP://a") &&
+                              url_openable("mailto:x@y.z"));
+  check("links/not openable",
+        !url_openable("https://") && !url_openable("javascript:x") &&
+            !url_openable("file:///etc/passwd") &&
+            !url_openable("https://a b") && !url_openable("-https://a") &&
+            !url_openable("https://a\n") && !url_openable("https://a>"));
+
+  imgui_helpers::g_open_url_hook = record_open;
+  check("links/opener", imgui_helpers::open_url(url) && g_opened == url);
+  check("links/refused URL not opened",
+        !imgui_helpers::open_url("javascript:alert(1)") && g_opened == url);
+  imgui_helpers::g_open_url_hook = nullptr;
+
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  ImVec2 at{0, 0};
+  bool hit = false;
+  auto cells = [&] {
+    imgui_helpers::selectable_cell_formatted(0, 0, false, false, "Docs",
+                                             false, 0x3366CC, false, 0);
+    at = imgui_helpers::g_last_cell_min;
+    if (imgui_helpers::cell_link()) hit = true;
+  };
+  widget_frame(cells);
+  check("links/text placed",
+        imgui_helpers::g_last_text_max.x > imgui_helpers::g_last_text_min.x);
+  io.AddMousePosEvent(at.x + 4.0f, at.y + 4.0f);
+  widget_frame(cells);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  widget_frame(cells);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  widget_frame(cells);
+  check("links/plain click", !hit);
+  io.AddKeyEvent(ImGuiMod_Ctrl, true);
+  widget_frame(cells);
+  check("links/hand", ImGui::GetMouseCursor() == ImGuiMouseCursor_Hand);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  widget_frame(cells);
+  check("links/ctrl+click", hit);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+  widget_frame(cells);
+  ImGui::DestroyContext();
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -2163,6 +2262,7 @@ int main() {
   test_utf8_text();
   test_financial();
   test_format_cells();
+  test_links();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

@@ -1289,6 +1289,7 @@ Definition render_modals (ls : loop_state) : itree imguiE loop_state :=
   ls0g <- (if cdone then run_add_chart ls0f crange ckind ctitle cx cy
            else Ret ls0f) ;;
   modal_notice "New Chart result" ;;
+  modal_notice "Open link" ;;
   cm <- modal_comment (active_thread_text ls0g) ;;
   let '(cmdone, cmtext) := cm in
   ls0h <- (if cmdone then run_add_comment ls0g cmtext else Ret ls0g) ;;

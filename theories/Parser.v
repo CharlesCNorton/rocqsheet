@@ -1900,9 +1900,110 @@ Definition strip_leading_eq (s : PrimString.string) : PrimString.string :=
   let start := find_start (S (nat_of_int len)) 0 in
   PrimString.sub s start (PrimInt63.sub len start).
 
+(* ----- Links ----- *)
+
+(* Whether [s] begins with [p], a lower-case prefix, comparing the
+   letters of [s] in lower case. *)
+Definition prefix_ci (p s : PrimString.string) : bool :=
+  let pl := PrimString.length p in
+  let sl := PrimString.length s in
+  andb (PrimInt63.leb pl sl)
+       (str_eqb (str_lower (PrimString.sub s 0 pl)) p).
+
+(* The length of the scheme [s] starts with when it is one a link may
+   open (http://, https:// or mailto:), and 0 otherwise. *)
+Definition url_scheme_len (s : PrimString.string) : int :=
+  if prefix_ci "https://" s then 8
+  else if prefix_ci "http://" s then 7
+  else if prefix_ci "mailto:" s then 7
+  else 0.
+
+(* True when no byte of s[i..len) is a space, a control character, DEL
+   or an angle bracket. *)
+Fixpoint url_bytes_ok (s : PrimString.string) (len i : int) (fuel : nat)
+  : bool :=
+  match fuel with
+  | O => true
+  | S fuel' =>
+    if PrimInt63.leb len i then true
+    else
+      let c := char_to_int (PrimString.get s i) in
+      if orb (orb (PrimInt63.leb c 32) (PrimInt63.eqb c 127))
+             (orb (PrimInt63.eqb c 60) (PrimInt63.eqb c 62))
+      then false
+      else url_bytes_ok s len (PrimInt63.add i 1) fuel'
+  end.
+
+(* A URL a link may open: one of those schemes, at least one byte after
+   it, and no byte [url_bytes_ok] refuses.  The opener in the C++
+   binding applies the same test. *)
+Definition url_ok (s : PrimString.string) : bool :=
+  let len := PrimString.length s in
+  let k := url_scheme_len s in
+  andb (andb (PrimInt63.ltb 0 k) (PrimInt63.ltb k len))
+       (url_bytes_ok s len 0 (S (Z.to_nat (Uint63.to_Z len)))).
+
+(* The index of the last '<' in s[0..i), if there is one. *)
+Fixpoint last_lt (s : PrimString.string) (i : int) (fuel : nat)
+  : option int :=
+  match fuel with
+  | O => None
+  | S fuel' =>
+    if PrimInt63.eqb i 0 then None
+    else
+      let j := PrimInt63.sub i 1 in
+      if PrimInt63.eqb (char_to_int (PrimString.get s j)) 60 then Some j
+      else last_lt s j fuel'
+  end.
+
+(* The link that text spells, if any.  A URL a link may open links to
+   itself, "label <URL>" shows the label and links to the URL, and
+   "<URL>" shows the URL.  Spaces around the text and around the label
+   are dropped. *)
+Definition link_of_text (s : PrimString.string) : option Cell :=
+  let t := str_trim s in
+  let len := PrimString.length t in
+  if url_ok t then Some (CHyperlink t t)
+  else if PrimInt63.eqb len 0 then None
+  else if negb (PrimInt63.eqb
+                  (char_to_int (PrimString.get t (PrimInt63.sub len 1))) 62)
+  then None
+  else
+    match last_lt t (PrimInt63.sub len 1) (S (Z.to_nat (Uint63.to_Z len))) with
+    | None => None
+    | Some j =>
+      let u := PrimString.sub t (PrimInt63.add j 1)
+                 (PrimInt63.sub (PrimInt63.sub len j) 2) in
+      let d := str_trim (PrimString.sub t 0 j) in
+      if negb (url_ok u) then None
+      else if PrimInt63.eqb (PrimString.length d) 0
+      then Some (CHyperlink u u)
+      else Some (CHyperlink d u)
+    end.
+
+Theorem link_of_text_bare :
+  link_of_text " https://example.com/a?b=1 "
+  = Some (CHyperlink "https://example.com/a?b=1" "https://example.com/a?b=1").
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem link_of_text_labelled :
+  link_of_text "Docs  <HTTPS://example.com/x>"
+  = Some (CHyperlink "Docs" "HTTPS://example.com/x")
+  /\ link_of_text "<mailto:a@b.org>"
+     = Some (CHyperlink "mailto:a@b.org" "mailto:a@b.org").
+Proof. vm_compute. split; reflexivity. Qed.
+
+Theorem link_of_text_refused :
+  link_of_text "javascript:alert(1)" = None
+  /\ link_of_text "https://" = None
+  /\ link_of_text "see https://example.com" = None
+  /\ link_of_text "x <https://a b>" = None
+  /\ link_of_text "x <ftp://a>" = None.
+Proof. vm_compute. repeat split; reflexivity. Qed.
+
 (* The cell that non-formula, non-blank text commits as: an integer,
-   a float, a YYYY-MM-DD date, a boolean, or otherwise the text itself.
-   CSV import classifies its fields the same way. *)
+   a float, a YYYY-MM-DD date, a boolean, a link, or otherwise the text
+   itself.  CSV import classifies its fields the same way. *)
 Definition plain_cell (s : PrimString.string) : Cell :=
   match parse_int_literal s with
   | Some v => CLit v
@@ -1915,7 +2016,11 @@ Definition plain_cell (s : PrimString.string) : Cell :=
       | None =>
         match parse_bool_literal s with
         | Some b => CBool b
-        | None => CStr s
+        | None =>
+          match link_of_text s with
+          | Some c => c
+          | None => CStr s
+          end
         end
       end
     end

@@ -16,7 +16,8 @@ Inductive FullCell : Type :=
   | FStr   : PrimString.string -> FullCell
   | FBool  : bool -> FullCell
   | FForm  : Expr -> FullCell
-  | FDate  : Z -> FullCell.
+  | FDate  : Z -> FullCell
+  | FLink  : PrimString.string -> PrimString.string -> FullCell.
 
 Definition cell_to_full (c : Cell) : FullCell :=
   match c with
@@ -27,6 +28,7 @@ Definition cell_to_full (c : Cell) : FullCell :=
   | CBool b  => FBool b
   | CForm e  => FForm e
   | CDate d  => FDate d
+  | CHyperlink t u => FLink t u
   end.
 
 Definition full_to_cell (f : FullCell) : Cell :=
@@ -38,11 +40,12 @@ Definition full_to_cell (f : FullCell) : Cell :=
   | FBool b  => CBool b
   | FForm e  => CForm e
   | FDate d  => CDate d
+  | FLink t u => CHyperlink t u
   end.
 
 Theorem full_round_trip : forall c,
   full_to_cell (cell_to_full c) = c.
-Proof. intros [| | | | | |]; reflexivity. Qed.
+Proof. intros [| | | | | | | ]; reflexivity. Qed.
 
 Theorem cell_to_full_inj : forall c1 c2,
   cell_to_full c1 = cell_to_full c2 -> c1 = c2.

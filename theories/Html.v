@@ -74,7 +74,19 @@ Theorem cell_style_smoke :
   = "font-weight:bold;color:#ff0000;text-align:right;".
 Proof. vm_compute. reflexivity. Qed.
 
-(* One [<td>]: the cell's display text, with errors in red. *)
+(* A cell's text in a [<td>]: escaped, and for a cell that links to
+   [url], an anchor to it. *)
+Definition html_text (url txt : PrimString.string) : PrimString.string :=
+  if PrimInt63.eqb (PrimString.length url) 0 then html_escape txt
+  else
+    PrimString.cat "<a href="
+      (PrimString.cat dquote_str
+        (PrimString.cat (html_escape url)
+          (PrimString.cat dquote_str
+            (PrimString.cat ">" (PrimString.cat (html_escape txt) "</a>"))))).
+
+(* One [<td>]: the cell's display text, with errors in red and links as
+   anchors. *)
 Definition html_cell (ls : loop_state) (r : CellRef) : PrimString.string :=
   let '(txt, is_err) :=
     cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
@@ -85,7 +97,8 @@ Definition html_cell (ls : loop_state) (r : CellRef) : PrimString.string :=
   let open_tag :=
     if PrimInt63.eqb (PrimString.length style) 0 then "<td>"
     else PrimString.cat "<td style='" (PrimString.cat style "'>") in
-  PrimString.cat open_tag (PrimString.cat (html_escape txt) "</td>").
+  let url := cell_url (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls) r in
+  PrimString.cat open_tag (PrimString.cat (html_text url txt) "</td>").
 
 (* Columns [c] to [cols - 1] of row [r]. *)
 Fixpoint html_row (ls : loop_state) (r c cols : int) (fuel : nat)

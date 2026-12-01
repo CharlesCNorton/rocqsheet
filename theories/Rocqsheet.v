@@ -1102,7 +1102,10 @@ Inductive Cell : Type :=
      (negative for earlier).  Dates are integers to the evaluator —
      date arithmetic falls out of the existing Z operators — and
      date-ness lives in presentation. *)
-  | CDate  : Z -> Cell.
+  | CDate  : Z -> Cell
+  (* A hyperlink: the text it shows and the address it opens.  It
+     evaluates to the text it shows. *)
+  | CHyperlink : PrimString.string -> PrimString.string -> Cell.
 
 Definition Sheet : Type := PrimArray.array Cell.
 
@@ -1486,7 +1489,7 @@ Definition list_cell_contrib (cell : Cell) (res : EvalResult)
     (acc : list Z) : option (list Z) :=
   match cell with
   | CEmpty => Some acc
-  | CLit _ | CFloat _ | CStr _ | CBool _ | CForm _ | CDate _ =>
+  | CLit _ | CFloat _ | CStr _ | CBool _ | CForm _ | CDate _ | CHyperlink _ _ =>
     match res with
     | EVal v => Some (v :: acc)
     | EFuel => None
@@ -1501,7 +1504,7 @@ Definition count_contrib (numeric : bool) (cell : Cell)
   match cell with
   | CEmpty => Some 0%Z
   | CLit _ | CFloat _ | CDate _ => Some 1%Z
-  | CStr _ | CBool _ => Some (if numeric then 0%Z else 1%Z)
+  | CStr _ | CBool _ | CHyperlink _ _ => Some (if numeric then 0%Z else 1%Z)
   | CForm _ =>
     match res with
     | EFuel => None
@@ -1706,6 +1709,7 @@ Fixpoint eval_expr (fuel : nat) (visited : VisitedSet) (s : Sheet)
           | CBool b  => EValB b
           | CForm e' => eval_expr fuel' (mark_visited visited r) s e'
           | CDate d  => EVal d
+          | CHyperlink t _ => EValS t
           end
       else EErr
     | EAdd a b =>
@@ -2424,6 +2428,7 @@ with eval_at_ref (fuel : nat) (visited : VisitedSet) (s : Sheet)
         | CBool b  => EValB b
         | CForm e  => eval_expr fuel' (mark_visited visited r) s e
         | CDate d  => EVal d
+        | CHyperlink t _ => EValS t
         end
     else EErr
   end
@@ -2579,6 +2584,7 @@ Definition eval_cell (fuel : nat) (s : Sheet) (r : CellRef) : EvalResult :=
   | CBool b  => EValB b
   | CForm e  => eval_expr fuel (mark_visited empty_visited r) s e
   | CDate d  => EVal d
+  | CHyperlink t _ => EValS t
   end.
 
 Definition DEFAULT_FUEL : nat := 4000.

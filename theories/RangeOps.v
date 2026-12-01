@@ -315,6 +315,7 @@ Definition cell_key (s : Sheet) (r : CellRef) : sort_key :=
   | CStr t => SKText (str_lower t)
   | CBool b => SKBool b
   | CDate d => SKNum (float_of_z d)
+  | CHyperlink t _ => SKText (str_lower t)
   | CForm _ => value_key (eval_cell DEFAULT_FUEL s r)
   end.
 

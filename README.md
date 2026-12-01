@@ -89,8 +89,15 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   series of integers with a constant step continues, and other cells
   repeat, formulas with their references moved as a copy moves them.
 * Plain input is classified: `42` is an integer, `2.5` and `1e3`
-  floats, `2026-06-04` a date, `TRUE` / `FALSE` booleans, and anything
-  else text.  Input starting with `=` is a formula.
+  floats, `2026-06-04` a date, `TRUE` / `FALSE` booleans, an `http://`,
+  `https://` or `mailto:` address a link, and anything else text.
+  Input starting with `=` is a formula.
+* A link typed as `Label <https://example.com>` shows its label, and
+  one typed as the bare address shows the address.  Links are drawn
+  underlined in blue unless their format gives a colour, read as their
+  label in formulas and CSV export, and become anchors in HTML export.
+  Hovering a link shows its address; Ctrl+click hands it to
+  `xdg-open` (`open` on macOS) as a single argument, with no shell.
 * Formula operators: `+ - * / % ^`, parentheses, unary minus, and the
   comparisons `= < > <>`, which give `1` or `0`.  Integer division
   floors; an integer and a float combine as floats.  Strings are

@@ -280,7 +280,14 @@ Inductive imguiE : Type -> Type :=
   (* The Format Cells dialog: (true, format) on the frame OK is
      clicked or Enter pressed, the format as [EFormatCellsOpen] takes
      it; (false, _) otherwise. *)
-  | EFormatCells      : imguiE (bool * (bool * (Z * (bool * (Z * (Z * Z)))))).
+  | EFormatCells      : imguiE (bool * (bool * (Z * (bool * (Z * (Z * Z))))))
+  (* A link in the grid cell drawn last: its text underlined, and the
+     pointer a hand while Ctrl is held over the cell.  True on the frame
+     the cell is Ctrl+clicked. *)
+  | ECellLink         : imguiE bool
+  (* Hand the URL to the system's opener, when it is an http, https or
+     mailto address; true when an opener was started. *)
+  | EOpenUrl          : PrimString.string -> imguiE bool.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -479,6 +486,9 @@ Definition format_cells_open (bold : bool) (color : Z) (border : bool)
 Definition format_cells
   : itree imguiE (bool * (bool * (Z * (bool * (Z * (Z * Z)))))) :=
   trigger EFormatCells.
+Definition cell_link : itree imguiE bool := trigger ECellLink.
+Definition open_url (url : PrimString.string) : itree imguiE bool :=
+  trigger (EOpenUrl url).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -589,7 +599,9 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::fill_drop()"
     "imgui_helpers::cell_context()"
     "modal_helpers::format_cells_open(%a0, %a1, %a2, %a3, %a4, %a5)"
-    "modal_helpers::format_cells()" ]
+    "modal_helpers::format_cells()"
+    "imgui_helpers::cell_link()"
+    "imgui_helpers::open_url(%a0)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -791,3 +803,7 @@ Crane Extract Inlined Constant format_cells_open =>
   From "modal_helpers.h".
 Crane Extract Inlined Constant format_cells =>
   "modal_helpers::format_cells()" From "modal_helpers.h".
+Crane Extract Inlined Constant cell_link =>
+  "imgui_helpers::cell_link()" From "imgui_helpers.h".
+Crane Extract Inlined Constant open_url =>
+  "imgui_helpers::open_url(%a0)" From "imgui_helpers.h".

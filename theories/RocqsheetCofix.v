@@ -74,6 +74,7 @@ Definition trans (st : State) : State + option Z :=
         | CFloat _ => inr None  (* Cofix evaluator covers Z only *)
         | CStr _   => inr None
         | CBool _  => inr None
+        | CHyperlink _ _ => inr None
         | CForm e' => inl (mkSt (st_sheet st)
                                 (PCEval (mark_visited visited r) e')
                                 (st_stack st))
@@ -330,6 +331,7 @@ Definition eval_cell_co (s : Sheet) (r : CellRef) : itree NoE (option Z) :=
   | CFloat _ => Ret None  (* Cofix evaluator covers Z only *)
   | CStr _   => Ret None
   | CBool _  => Ret None
+  | CHyperlink _ _ => Ret None
   | CForm e  => eval_co (mark_visited empty_visited r) s e
   end.
 

@@ -8,10 +8,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +26,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <imgui.h>
@@ -372,11 +375,14 @@ inline bool g_cell_drag = false;
 inline int64_t g_drag_c = -1;
 inline int64_t g_drag_r = -1;
 
-// The event of the cell whose Selectable was just submitted, given
-// whether that Selectable reported a click.
-// The rectangle of the grid cell drawn last.
+// The rectangle of the grid cell drawn last, whether the mouse was over
+// it, and where its text went and in which colour.
 inline ImVec2 g_last_cell_min{0, 0};
 inline ImVec2 g_last_cell_max{0, 0};
+inline bool g_last_cell_hovered = false;
+inline ImVec2 g_last_text_min{0, 0};
+inline ImVec2 g_last_text_max{0, 0};
+inline ImU32 g_last_text_col = 0;
 
 // A small red triangle in the top-right corner of the grid cell drawn
 // last: the mark of a cell with comments.
@@ -442,8 +448,11 @@ inline std::pair<bool, std::pair<int64_t, int64_t>> cell_context() {
   return {set, {g_context_c, g_context_r}};
 }
 
+// The event of the cell whose Selectable was just submitted, given
+// whether that Selectable reported a click.
 inline cell_event cell_interaction(int64_t c, int64_t r, bool clicked) {
   const ImGuiIO& io = ImGui::GetIO();
+  g_last_cell_hovered = ImGui::IsItemHovered();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
     g_hover_set = true;
     g_hover_c = c;
@@ -489,11 +498,15 @@ inline cell_event selectable_cell(int64_t c, int64_t r, bool selected,
   g_last_cell_min = ImGui::GetItemRectMin();
   g_last_cell_max = ImGui::GetItemRectMax();
   const cell_event ev = cell_interaction(c, r, clicked);
+  g_last_text_min = g_last_text_max = start;
   if (!display.empty()) {
     ImGui::SetCursorScreenPos(start);
     if (is_error)
       ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(220, 80, 80, 255));
+    g_last_text_col = ImGui::GetColorU32(ImGuiCol_Text);
     ImGui::TextUnformatted(display.c_str());
+    g_last_text_min = ImGui::GetItemRectMin();
+    g_last_text_max = ImGui::GetItemRectMax();
     if (is_error) ImGui::PopStyleColor();
   }
   ImGui::PopID();
@@ -522,6 +535,7 @@ inline cell_event selectable_cell_formatted(
   g_last_cell_min = ImGui::GetItemRectMin();
   g_last_cell_max = ImGui::GetItemRectMax();
   const cell_event ev = cell_interaction(c, r, clicked);
+  g_last_text_min = g_last_text_max = start;
   if (border) {
     ImVec2 a = start;
     ImVec2 b{start.x + size.x, start.y + size.y};
@@ -551,11 +565,116 @@ inline cell_event selectable_cell_formatted(
                                           col, display.c_str());
     }
     ImGui::TextUnformatted(display.c_str());
+    g_last_text_min = ImGui::GetItemRectMin();
+    g_last_text_max = ImGui::GetItemRectMax();
+    g_last_text_col = col;
     ImGui::PopStyleColor();
   }
   ImGui::PopID();
   ImGui::PopID();
   return ev;
+}
+
+// ----- Links ------------------------------------------------------------
+
+// Whether [url] is one a link may open: http://, https:// or mailto:,
+// in either case, then at least one more byte, and no space, control
+// character, DEL or angle bracket anywhere.  The kernel's [url_ok] is
+// the same test.
+inline bool url_openable(const std::string& url) {
+  auto starts = [&](const char* p) {
+    const size_t n = std::strlen(p);
+    if (url.size() < n) return false;
+    for (size_t i = 0; i < n; ++i)
+      if (std::tolower(static_cast<unsigned char>(url[i])) != p[i])
+        return false;
+    return true;
+  };
+  size_t k = 0;
+  if (starts("https://")) k = 8;
+  else if (starts("http://")) k = 7;
+  else if (starts("mailto:")) k = 7;
+  if (k == 0 || url.size() <= k) return false;
+  for (const char ch : url) {
+    const unsigned char b = static_cast<unsigned char>(ch);
+    if (b <= 32 || b == 127 || b == '<' || b == '>') return false;
+  }
+  return true;
+}
+
+// When set, takes the place of the system's opener: it is given the
+// URL and says whether it took it.  The tests set it.
+inline bool (*g_open_url_hook)(const std::string&) = nullptr;
+
+// The program [name] in the first absolute directory of PATH that holds
+// it as an executable, or "" when none does.
+inline std::string find_program(const char* name) {
+  const char* path = std::getenv("PATH");
+  if (path == nullptr) return "";
+  const std::string dirs(path);
+  size_t start = 0;
+  while (start <= dirs.size()) {
+    size_t end = dirs.find(':', start);
+    if (end == std::string::npos) end = dirs.size();
+    const std::string dir = dirs.substr(start, end - start);
+    if (!dir.empty() && dir[0] == '/') {
+      const std::string full = dir + "/" + name;
+      if (::access(full.c_str(), X_OK) == 0) return full;
+    }
+    start = end + 1;
+  }
+  return "";
+}
+
+// Hand [url] to xdg-open (open on macOS) when [url_openable] allows it.
+// The opener gets the URL as its one argument, with no shell between,
+// and runs in a session of its own with only the standard streams open;
+// an intermediate child exits at once, so the opener is adopted by init
+// and leaves no zombie.  True when the opener was started.
+inline bool open_url(const std::string& url) {
+  if (!url_openable(url)) return false;
+  if (g_open_url_hook != nullptr) return g_open_url_hook(url);
+#ifdef __APPLE__
+  const std::string opener = find_program("open");
+#else
+  const std::string opener = find_program("xdg-open");
+#endif
+  if (opener.empty()) return false;
+  const pid_t pid = ::fork();
+  if (pid < 0) return false;
+  if (pid == 0) {
+    const pid_t grandchild = ::fork();
+    if (grandchild == 0) {
+      ::setsid();
+      const long top = ::sysconf(_SC_OPEN_MAX);
+      const long limit = (top > 0 && top < 65536) ? top : 65536;
+      for (long fd = 3; fd < limit; ++fd) ::close(static_cast<int>(fd));
+      ::execl(opener.c_str(), opener.c_str(), url.c_str(),
+              static_cast<char*>(nullptr));
+      ::_exit(127);
+    }
+    ::_exit(grandchild < 0 ? 1 : 0);
+  }
+  int status = 0;
+  while (::waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return false;
+  }
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// A link in the grid cell drawn last: its text underlined in the text's
+// colour, as far as the cell shows it, and the pointer a hand while Ctrl
+// is held over the cell.  True on the frame the cell is Ctrl+clicked.
+inline bool cell_link() {
+  const float x1 = std::min(g_last_text_max.x, g_last_cell_max.x);
+  if (x1 > g_last_text_min.x) {
+    const float y = g_last_text_max.y - 1.0f;
+    ImGui::GetWindowDrawList()->AddLine({g_last_text_min.x, y}, {x1, y},
+                                        g_last_text_col, 1.0f);
+  }
+  if (!g_last_cell_hovered || !ImGui::GetIO().KeyCtrl) return false;
+  ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  return ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 }
 
 // Returns (current buffer contents after this frame, true iff Enter

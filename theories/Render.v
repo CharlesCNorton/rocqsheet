@@ -35,12 +35,32 @@ Definition is_fill_corner (ls : loop_state) (r : CellRef) : bool :=
   | None => false
   end.
 
+(* The text colour of a cell with format [f] that links to [url]: the
+   format's colour, or for a link whose format gives none, link blue
+   (0x3366CC). *)
+Definition cell_rgb (url : PrimString.string) (f : CellFormat) : Z :=
+  if andb (negb (PrimInt63.eqb (PrimString.length url) 0))
+          (Z.eqb (fmt_color_rgb f) 0%Z)
+  then 3368652%Z else fmt_color_rgb f.
+
+(* A link cell's underline.  On the frame the cell is Ctrl+clicked its
+   URL goes to the system's opener, and a notice says when no opener
+   could be started. *)
+Definition follow_link (url : PrimString.string) : itree imguiE unit :=
+  hit <- cell_link ;;
+  if hit then
+    opened <- open_url url ;;
+    if opened then Ret tt
+    else modal_open_with "Open link" "No program to open the link was found."
+  else Ret tt.
+
 Definition render_one_cell
     (ls : loop_state) (c r : nat) : itree imguiE loop_state :=
   let ref := ref_at c r in
   let '(disp_raw, is_err) :=
     cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
                  (ls_formats ls) ref in
+  let url := cell_url (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls) ref in
   (* When Show Formulas mode is on, replace each cell's
      evaluated value with its source text (the `=A1+B1` etc.).  We
      keep the parse-error tag so [#PARSE] still surfaces visibly. *)
@@ -54,9 +74,11 @@ Definition render_one_cell
   let fmt := lookup_format (ls_formats ls) ref in
   ev <- imgui_selectable_cell_fmt (int_of_nat c) (int_of_nat r)
                                    selected is_err disp
-                                   (fmt_bold fmt) (fmt_color_rgb fmt)
+                                   (fmt_bold fmt) (cell_rgb url fmt)
                                    (fmt_border fmt)
                                    (align_to_z (fmt_align fmt)) ;;
+  (if PrimInt63.eqb (PrimString.length url) 0 then Ret tt
+   else follow_link url) ;;
   (if has_comments (ls_comments ls) ref then comment_mark else Ret tt) ;;
   (if is_fill_corner ls ref then fill_handle else Ret tt) ;;
   match ev with
@@ -432,19 +454,28 @@ Definition cell_problem (ls : loop_state) (r : CellRef) : PrimString.string :=
     | _ => ""
     end.
 
+(* A link cell's URL and how to open it; nothing for other cells. *)
+Definition link_tip (ls : loop_state) (r : CellRef) : PrimString.string :=
+  let u := cell_url (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls) r in
+  if PrimInt63.eqb (PrimString.length u) 0 then ""
+  else PrimString.cat u (PrimString.cat newline_str "Ctrl+click to open").
+
+(* Two parts of a tooltip, with a blank line between them when both
+   have text. *)
+Definition join_tip (a b : PrimString.string) : PrimString.string :=
+  if PrimInt63.eqb (PrimString.length a) 0 then b
+  else if PrimInt63.eqb (PrimString.length b) 0 then a
+  else PrimString.cat a (PrimString.cat newline_str (PrimString.cat newline_str b)).
+
 (* What the tooltip over cell [r] says: why it shows #PARSE, #ERR or
-   #FUEL, then its comments; nothing for a cell showing a value with
-   no comments. *)
+   #FUEL, then a link's URL, then its comments; nothing for a cell
+   showing a value with no link and no comments. *)
 Definition cell_tip (ls : loop_state) (r : CellRef) : PrimString.string :=
-  let problem := cell_problem ls r in
-  let thread := thread_text (thread_of (ls_comments ls) r) in
-  if PrimInt63.eqb (PrimString.length problem) 0 then thread
-  else if PrimInt63.eqb (PrimString.length thread) 0 then problem
-  else PrimString.cat problem
-         (PrimString.cat newline_str (PrimString.cat newline_str thread)).
+  join_tip (cell_problem ls r)
+    (join_tip (link_tip ls r) (thread_text (thread_of (ls_comments ls) r))).
 
 (* The tooltip over the grid cell under the mouse, when that cell
-   shows #PARSE, #ERR or #FUEL or has comments. *)
+   shows #PARSE, #ERR or #FUEL, links somewhere or has comments. *)
 Definition render_cell_tip (ls : loop_state) : itree imguiE unit :=
   h <- hovered_cell ;;
   let '(over, at_) := h in
@@ -576,6 +607,7 @@ Definition agg_cell_step (s : Sheet) (acc : sheet_agg) (idx : int)
   | CDate d  => merge_z acc d
   | CFloat _ => merge_nonempty acc
   | CStr _   => merge_nonempty acc
+  | CHyperlink _ _ => merge_nonempty acc
   | CBool _  => merge_nonempty acc
   | CForm e =>
     let r := mkRef (PrimInt63.mod idx NUM_COLS) (PrimInt63.div idx NUM_COLS) in

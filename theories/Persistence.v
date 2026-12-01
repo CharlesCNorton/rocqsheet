@@ -94,6 +94,7 @@ Definition cell_to_pcell (c : Cell) : option PCell :=
   | CStr _   => None
   | CForm _  => None
   | CDate _  => None
+  | CHyperlink _ _ => None
   end.
 
 Definition pcell_to_cell (p : PCell) : Cell :=

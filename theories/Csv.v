@@ -109,6 +109,7 @@ Definition csv_value (s : Sheet) (r : CellRef) : PrimString.string :=
   | CStr t   => t
   | CBool b  => if b then "TRUE" else "FALSE"
   | CDate d  => date_to_string d
+  | CHyperlink t _ => t
   | CForm e  =>
     match eval_expr DEFAULT_FUEL (mark_visited empty_visited r) s e with
     | EVal v   => string_of_z v
