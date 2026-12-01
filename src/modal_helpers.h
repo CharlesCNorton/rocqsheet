@@ -19,6 +19,7 @@
 #include <imgui.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -31,8 +32,18 @@ namespace modal_helpers {
 // renderers below consume the latch at their fixed call site.
 inline std::string g_pending_open;
 
+// The text the armed prompt's field starts with.
+inline std::string g_pending_text;
+
 inline void open(const std::string& id) {
   g_pending_open = id;
+  g_pending_text.clear();
+}
+
+// Arm the prompt named [id] with its field holding [text].
+inline void open_with(const std::string& id, const std::string& text) {
+  g_pending_open = id;
+  g_pending_text = text;
 }
 
 // The file an Open is waiting on while the "Open file" prompt asks
@@ -47,11 +58,12 @@ inline std::string pending_open_get() {
   return g_pending_open_path;
 }
 
-inline void consume_pending(const char* id) {
-  if (g_pending_open == id) {
-    ImGui::OpenPopup(id);
-    g_pending_open.clear();
-  }
+// Open the popup [id] when it is the one armed; true on that frame.
+inline bool consume_pending(const char* id) {
+  if (g_pending_open != id) return false;
+  ImGui::OpenPopup(id);
+  g_pending_open.clear();
+  return true;
 }
 
 // A button [w] pixels wide at the 13 px font, wider in proportion at a
@@ -115,19 +127,27 @@ inline int64_t confirm3(const std::string& id, const std::string& msg,
   return result;
 }
 
-// Single-text-field prompt (sheet rename and future consumers).
-// Returns (done, text); done is true exactly on the OK frame.
+// Single-text-field prompt (sheet rename, validation rule, column
+// width).  The field starts with the text the prompt was armed with,
+// selected and holding the keyboard.  Returns (done, text); done is
+// true exactly on the frame OK is clicked or Enter is pressed.
 inline std::pair<bool, std::string> text_prompt(const std::string& id,
                                                 const std::string& label) {
   static char buf[256] = "";
   bool done = false;
   std::string out;
-  consume_pending(id.c_str());
+  if (consume_pending(id.c_str())) {
+    std::snprintf(buf, sizeof buf, "%s", g_pending_text.c_str());
+    g_pending_text.clear();
+  }
   if (ImGui::BeginPopupModal(id.c_str(), nullptr,
                              ImGuiWindowFlags_AlwaysAutoResize)) {
-    ImGui::InputText(label.c_str(), buf, sizeof buf);
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    const bool enter = ImGui::InputText(
+        label.c_str(), buf, sizeof buf,
+        ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::Separator();
-    if (button("OK", 120)) {
+    if (button("OK", 120) || enter) {
       done = true;
       out = buf;
       buf[0] = '\0';

@@ -346,9 +346,8 @@ inline std::pair<std::string, bool> input_text(const std::string& id,
 // ----- Tab bar ----------------------------------------------------------
 // Forward declared here; the body lives in src/tab_bar_helpers.cpp
 // where the full [List<std::string>] template body is visible.
-int64_t tab_bar_select(const std::string& id,
-                       const List<std::string>& names,
-                       int64_t current);
+std::pair<int64_t, std::pair<bool, int64_t>> tab_bar_select(
+    const std::string& id, const List<std::string>& names, int64_t current);
 
 // ----- Menu bar ---------------------------------------------------------
 

@@ -17,19 +17,21 @@
 
 namespace imgui_helpers {
 
-// The selected tab.  When [current] differs from the index returned the
-// frame before, the workbook changed sheets by itself (a load, a
-// startup), so tab [current] is selected and returned; otherwise the
-// tab the user selected is returned.
-int64_t tab_bar_select(const std::string& id,
-                       const List<std::string>& names,
-                       int64_t current) {
+// The selected tab, and whether a tab was right-clicked with its index.
+// When [current] differs from the index returned the frame before, the
+// workbook changed sheets by itself (a load, a startup), so tab
+// [current] is selected and returned; otherwise the tab the user
+// selected is returned.
+std::pair<int64_t, std::pair<bool, int64_t>> tab_bar_select(
+    const std::string& id, const List<std::string>& names, int64_t current) {
   static int64_t last_returned = -1;
   std::vector<std::string> name_vec;
   list_helpers::list_to_vec(names, name_vec);
 
   const bool follow_model = current != last_returned;
   int64_t result = current;
+  bool context = false;
+  int64_t context_tab = 0;
   if (ImGui::BeginTabBar(id.c_str(), ImGuiTabBarFlags_Reorderable)) {
     int64_t num_tabs = static_cast<int64_t>(name_vec.size());
     if (num_tabs == 0) num_tabs = 16;
@@ -44,7 +46,12 @@ int64_t tab_bar_select(const std::string& id,
       std::string label = display + suffix;
       const ImGuiTabItemFlags flags = (follow_model && i == current)
           ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-      if (ImGui::BeginTabItem(label.c_str(), nullptr, flags)) {
+      const bool open = ImGui::BeginTabItem(label.c_str(), nullptr, flags);
+      if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        context = true;
+        context_tab = i;
+      }
+      if (open) {
         if (!follow_model) result = i;
         ImGui::EndTabItem();
       }
@@ -52,7 +59,7 @@ int64_t tab_bar_select(const std::string& id,
     ImGui::EndTabBar();
   }
   last_returned = result;
-  return result;
+  return {result, {context, context_tab}};
 }
 
 }  // namespace imgui_helpers

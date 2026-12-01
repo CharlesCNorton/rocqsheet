@@ -169,9 +169,6 @@ Crane Extract Inlined Constant sheet_is_empty =>
   "::sheet_helpers::all_empty(%a0, ::Rocqsheet::GRID_SIZE)"
   From "sheet_helpers.h".
 
-Definition sheet_name_at (ls : loop_state) (idx : int) : PrimString.string :=
-  list_nth_string (ls_sheet_names ls) (nat_of_int idx) "".
-
 Definition default_name_at (idx : int) : PrimString.string :=
   list_nth_string default_sheet_names (nat_of_int idx) "".
 

@@ -1429,29 +1429,46 @@ void test_prefs() {
         P::base_font_px(a) == 10 && P::scale_pct(a) == 100);
 }
 
-// One frame of a two-column table through the app's table helpers, in
-// an ImGui context with no backend; [user_width], when positive, is a
-// width set on the first column the way a drag of its border sets it.
-// Returns the width the first column then asks for.
-float table_frame(int64_t width, float user_width) {
+// A backend-less ImGui context for widget tests, at the default font.
+void begin_widget_context() {
+  ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
-  io.DeltaTime = 1.0f / 60.0f;
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280, 800);
+  prefs_helpers::g_prefs = prefs_helpers::Prefs{};
+  prefs_helpers::build_font_atlas();
+}
+
+// One frame of [body] inside a full-screen window.
+template <typename F>
+void widget_frame(F&& body) {
+  ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
   ImGui::NewFrame();
   ImGui::SetNextWindowPos(ImVec2(0, 0));
   ImGui::SetNextWindowSize(ImVec2(1280, 800));
-  ImGui::Begin("widths");
-  float got = -1.0f;
-  if (imgui_helpers::begin_table("t", 2)) {
-    imgui_helpers::table_setup_column("A", width);
-    imgui_helpers::table_setup_column("B", 80);
-    if (user_width > 0.0f) ImGui::TableSetColumnWidth(0, user_width);
-    ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    got = ImGui::GetCurrentTable()->Columns[0].WidthRequest;
-    imgui_helpers::end_table();
-  }
+  ImGui::Begin("host");
+  body();
   ImGui::End();
   ImGui::Render();
+}
+
+// One frame of a two-column table through the app's table helpers;
+// [user_width], when positive, is a width set on the first column the
+// way a drag of its border sets it.  Returns the width the first
+// column then asks for.
+float table_frame(int64_t width, float user_width) {
+  float got = -1.0f;
+  widget_frame([&] {
+    if (imgui_helpers::begin_table("t", 2)) {
+      imgui_helpers::table_setup_column("A", width);
+      imgui_helpers::table_setup_column("B", 80);
+      if (user_width > 0.0f) ImGui::TableSetColumnWidth(0, user_width);
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      got = ImGui::GetCurrentTable()->Columns[0].WidthRequest;
+      imgui_helpers::end_table();
+    }
+  });
   return got;
 }
 
@@ -1459,12 +1476,7 @@ float table_frame(int64_t width, float user_width) {
 // exists, scaled with the font; a width the user set stands until the
 // app gives the column another.
 void test_column_widths() {
-  ImGui::CreateContext();
-  ImGuiIO& io = ImGui::GetIO();
-  io.IniFilename = nullptr;
-  io.DisplaySize = ImVec2(1280, 800);
-  prefs_helpers::g_prefs = prefs_helpers::Prefs{};
-  prefs_helpers::build_font_atlas();
+  begin_widget_context();
   check("widths/initial", table_frame(100, 0) == 100.0f);
   check("widths/unchanged", table_frame(100, 0) == 100.0f);
   check("widths/given later", table_frame(150, 0) == 150.0f);
@@ -1476,6 +1488,52 @@ void test_column_widths() {
   check("widths/font size", ImGui::GetIO().Fonts->Fonts[0]->FontSize == 26.0f);
   check("widths/follow font", table_frame(90, 0) == 180.0f);
   prefs_helpers::g_prefs = prefs_helpers::Prefs{};
+  ImGui::DestroyContext();
+}
+
+// The centre of tab [k] of the first tab bar, as laid out last frame;
+// a new tab bar has its tabs laid out from its second frame on.
+ImVec2 tab_centre(int k) {
+  ImGuiTabBar* tb = ImGui::GetCurrentContext()->TabBars.GetByIndex(0);
+  const ImGuiTabItem& t = tb->Tabs[k];
+  return ImVec2(tb->BarRect.Min.x + t.Offset + t.Width / 2,
+                (tb->BarRect.Min.y + tb->BarRect.Max.y) / 2);
+}
+
+// A right-click on a sheet tab is reported with the tab's index, and
+// a prompt opened with text starts with it and commits it on Enter.
+void test_tab_context_and_prompt() {
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  using TabResult = std::pair<int64_t, std::pair<bool, int64_t>>;
+  TabResult r{};
+  auto tabs = [&] {
+    r = imgui_helpers::tab_bar_select("sheets", State::default_sheet_names, 0);
+  };
+  widget_frame(tabs);
+  widget_frame(tabs);
+  check("tabs/selected", r.first == 0 && !r.second.first);
+  io.AddMousePosEvent(tab_centre(2).x, tab_centre(2).y);
+  widget_frame(tabs);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+  widget_frame(tabs);
+  check("tabs/right-click", r.first == 0 && r.second.first && r.second.second == 2);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+  widget_frame(tabs);
+  check("tabs/right-click once", !r.second.first);
+
+  modal_helpers::open_with("Rename Sheet", "Budget");
+  std::pair<bool, std::string> got{false, ""};
+  for (int f = 0; f < 6; ++f) {
+    if (f == 3) io.AddKeyEvent(ImGuiKey_Enter, true);
+    if (f == 4) io.AddKeyEvent(ImGuiKey_Enter, false);
+    widget_frame([&] {
+      auto p = modal_helpers::text_prompt("Rename Sheet", "New name");
+      if (p.first) got = p;
+    });
+  }
+  check("prompt/prefilled text committed on Enter",
+        got.first && got.second == "Budget");
   ImGui::DestroyContext();
 }
 
@@ -1522,6 +1580,7 @@ int main() {
   test_clipboard_blocks();
   test_prefs();
   test_column_widths();
+  test_tab_context_and_prompt();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

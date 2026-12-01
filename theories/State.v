@@ -705,6 +705,10 @@ Definition default_sheet_names : list PrimString.string :=
    "Sheet 9"; "Sheet 10"; "Sheet 11"; "Sheet 12";
    "Sheet 13"; "Sheet 14"; "Sheet 15"; "Sheet 16"].
 
+(* The name of sheet [idx]. *)
+Definition sheet_name_at (ls : loop_state) (idx : int) : PrimString.string :=
+  list_nth_string (ls_sheet_names ls) (nat_of_int idx) "".
+
 Definition demo_formats : FormatMap :=
   [ (ref_at 2 0, mkFormat true 16711680%Z (* 0xFF0000 red *)
                           false AlignRight NFCurrency)

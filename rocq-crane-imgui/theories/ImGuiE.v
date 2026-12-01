@@ -121,12 +121,13 @@ Inductive imguiE : Type -> Type :=
   | ESameLine         : imguiE unit
   | EFbarRefLabel     : PrimString.string -> imguiE unit
   (* Renders a tab bar.  [names] supplies the per-tab labels; the tab
-     count is the list length.  Returns the selected tab index.  When
-     [current] differs from the index the helper returned the frame
-     before, the workbook switched sheets on its own (a load, say), and
-     the helper selects tab [current]. *)
+     count is the list length.  Returns the selected tab index, and
+     whether a tab was right-clicked this frame with that tab's index.
+     When [current] differs from the index the helper returned the
+     frame before, the workbook switched sheets on its own (a load,
+     say), and the helper selects tab [current]. *)
   | ETabBarSelect     : PrimString.string -> list PrimString.string ->
-                        int -> imguiE int
+                        int -> imguiE (int * (bool * int))
   (* Inline chart drawing.  [kind] is encoded as Z (0=line, 1=bar,
      2=pie, 3=scatter); [values] is the row-major list of cell values
      in the chart's range; [title] is shown in the chart border. *)
@@ -166,7 +167,11 @@ Inductive imguiE : Type -> Type :=
      which accessibility mode raises to at least 18 px and 125%.  A
      value outside the key's range is not stored. *)
   | EPrefGet          : PrimString.string -> imguiE Z
-  | EPrefSet          : PrimString.string -> Z -> imguiE unit.
+  | EPrefSet          : PrimString.string -> Z -> imguiE unit
+  (* [EModalOpen id] with the text field of the prompt [id] holding the
+     given text when it opens. *)
+  | EModalOpenWith    : PrimString.string -> PrimString.string ->
+                        imguiE unit.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -278,7 +283,8 @@ Definition fbar_ref_label (s : PrimString.string) : itree imguiE unit :=
 Definition imgui_tab_bar_select (id : PrimString.string)
                                 (names : list PrimString.string)
                                 (current : int)
-  : itree imguiE int := trigger (ETabBarSelect id names current).
+  : itree imguiE (int * (bool * int)) :=
+  trigger (ETabBarSelect id names current).
 Definition imgui_chart_render (kind : Z) (values : list Z)
                               (title : PrimString.string)
   : itree imguiE unit := trigger (EChartRender kind values title).
@@ -306,6 +312,8 @@ Definition pref_get (key : PrimString.string) : itree imguiE Z :=
   trigger (EPrefGet key).
 Definition pref_set (key : PrimString.string) (v : Z) : itree imguiE unit :=
   trigger (EPrefSet key v).
+Definition modal_open_with (id text : PrimString.string) : itree imguiE unit :=
+  trigger (EModalOpenWith id text).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -388,7 +396,8 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::clip_origin_set(%a0, %a1, %a2)"
     "imgui_helpers::clip_origin(%a0)"
     "prefs_helpers::pref(%a0)"
-    "prefs_helpers::set_pref(%a0, %a1)" ]
+    "prefs_helpers::set_pref(%a0, %a1)"
+    "modal_helpers::open_with(%a0, %a1)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -533,3 +542,5 @@ Crane Extract Inlined Constant pref_get =>
   "prefs_helpers::pref(%a0)" From "prefs_helpers.h".
 Crane Extract Inlined Constant pref_set =>
   "prefs_helpers::set_pref(%a0, %a1)" From "prefs_helpers.h".
+Crane Extract Inlined Constant modal_open_with =>
+  "modal_helpers::open_with(%a0, %a1)" From "modal_helpers.h".

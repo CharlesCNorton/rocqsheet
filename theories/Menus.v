@@ -110,9 +110,12 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
      per-frame modal pump applies the committed pair. *)
   rep_clicked <- imgui_menu_item "Find / Replace... (Ctrl+H)" true ;;
   (if rep_clicked then modal_open "Find / Replace" else Ret tt) ;;
-  (* Sheet rename through the same modal framework. *)
+  (* Sheet rename through the same modal framework, the prompt holding
+     the sheet's name. *)
   ren_clicked <- imgui_menu_item "Rename Active Sheet..." true ;;
-  (if ren_clicked then modal_open "Rename Sheet" else Ret tt) ;;
+  (if ren_clicked
+   then modal_open_with "Rename Sheet" (sheet_name_at ls_m (ls_active ls_m))
+   else Ret tt) ;;
   (* New RAND / RANDBETWEEN commits draw from a wall-clock-derived
      seed after this; existing cells keep their baked draws. *)
   rs_clicked <- imgui_menu_item "Reseed Randomness" true ;;
