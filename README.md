@@ -98,7 +98,9 @@ OpenGL ships with the OS as a framework; nothing extra to install.
 * Shift+F3, or the Edit menu's Insert Function, lists every function
   with its arguments, a description and an example, narrowed by a
   search field; choosing one opens a call of it at the formula bar's
-  cursor.
+  cursor.  While a formula is typed, the functions whose names begin
+  with the name before the cursor show below the formula bar with
+  their arguments; Up and Down choose one and Tab inserts it.
 * `#PARSE` marks input that did not commit (a malformed formula, or
   text the cell's validation rule refuses); the cell keeps its
   previous value and the formula bar shows the input.  `#ERR` marks a

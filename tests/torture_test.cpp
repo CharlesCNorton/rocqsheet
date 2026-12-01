@@ -1601,12 +1601,51 @@ void test_function_picker() {
 
   imgui_helpers::fbar_focus(4);
   for (int f = 0; f < 4; ++f) {
-    widget_frame([&] { imgui_helpers::fbar_input("=1+SUM("); });
+    widget_frame([&] { imgui_helpers::fbar_input("=1+SUM(", ""); });
   }
   check("fbar/takes the keyboard", io.WantTextInput);
   check("fbar/cursor placed", imgui_helpers::fbar_cursor("=1+SUM(") == 4);
   check("fbar/cursor in other text", imgui_helpers::fbar_cursor("=2") == 2);
   ImGui::DestroyContext();
+}
+
+// The formula bar suggests the functions whose names begin with the
+// name typed before its cursor; Tab replaces the name with the
+// highlighted function's opening, and Down moves the highlight.
+void test_fbar_completion() {
+  using imgui_helpers::word_before;
+  check("completion/name", word_before("=A1+SU", 6, 6) == "SU");
+  check("completion/not a formula", word_before("SU", 2, 2).empty());
+  check("completion/exponent", word_before("=1E", 3, 3).empty());
+  check("completion/after a call", word_before("=SUM(", 5, 5).empty());
+
+  auto type_then_tab = [](const std::string& start, int downs) {
+    begin_widget_context();
+    ImGuiIO& io = ImGui::GetIO();
+    std::string text = start;
+    auto frame = [&] {
+      widget_frame([&] {
+        const std::string word = imgui_helpers::fbar_word();
+        text = imgui_helpers::fbar_input(text, Functions::completions(word)).first;
+      });
+    };
+    imgui_helpers::fbar_focus(static_cast<int64_t>(start.size()));
+    for (int f = 0; f < 4; ++f) frame();
+    for (int k = 0; k < downs; ++k) {
+      io.AddKeyEvent(ImGuiKey_DownArrow, true);
+      frame();
+      io.AddKeyEvent(ImGuiKey_DownArrow, false);
+      frame();
+    }
+    io.AddKeyEvent(ImGuiKey_Tab, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Tab, false);
+    frame();
+    ImGui::DestroyContext();
+    return text;
+  };
+  check("completion/Tab inserts the first", type_then_tab("=vl", 0) == "=VLOOKUP(");
+  check("completion/Down then Tab", type_then_tab("=1+CO", 1) == "=1+COUNT(");
 }
 
 // The centre of tab [k] of the first tab bar, as laid out last frame;
@@ -1752,6 +1791,7 @@ int main() {
   test_column_drag();
   test_function_catalogue();
   test_function_picker();
+  test_fbar_completion();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

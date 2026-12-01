@@ -16,6 +16,7 @@ From Rocqsheet Require Import Charts.
 From Rocqsheet Require Import State.
 From Rocqsheet Require Import Edit.
 From Rocqsheet Require Import Csv.
+From Rocqsheet Require Import Functions.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -360,7 +361,8 @@ Definition render_formula_bar (ls : loop_state) : itree imguiE loop_state :=
     end in
   fbar_ref_label label ;;
   imgui_same_line ;;
-  res <- fbar_input (ls_fbar_text ls) ;;
+  word <- fbar_word ;;
+  res <- fbar_input (ls_fbar_text ls) (completions word) ;;
   let '(new_text, enter) := res in
   imgui_same_line ;;
   imgui_text (parens_indicator new_text) ;;

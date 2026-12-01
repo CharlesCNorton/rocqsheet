@@ -181,9 +181,14 @@ Inductive imguiE : Type -> Type :=
      width w it was dragged to, in pixels at the current zoom and the
      default text size; (false, (0, 0)) otherwise. *)
   | ETableColumnResized : imguiE (bool * (int * Z))
-  (* The formula bar's text field, given its text: (the text after this
-     frame, whether Enter was pressed this frame). *)
-  | EFbarInput        : PrimString.string -> imguiE (PrimString.string * bool)
+  (* The formula bar's text field, given its text and the calls to
+     suggest for the name being typed, one per line: (the text after
+     this frame, whether Enter was pressed this frame).  While it has
+     the keyboard the suggestions show below it; Up and Down highlight
+     one and Tab replaces the name with the highlighted call's
+     opening. *)
+  | EFbarInput        : PrimString.string -> PrimString.string ->
+                        imguiE (PrimString.string * bool)
   (* The byte offset of the formula bar's cursor in the given text:
      where the cursor last was, when that was in this text, else the
      end of the text. *)
@@ -194,7 +199,11 @@ Inductive imguiE : Type -> Type :=
   (* The Insert Function dialog over a catalogue of one line per
      function, its call, a tab and its description: (true, name) on the
      frame a function is chosen, (false, "") otherwise. *)
-  | EFunctionPicker   : PrimString.string -> imguiE (bool * PrimString.string).
+  | EFunctionPicker   : PrimString.string -> imguiE (bool * PrimString.string)
+  (* The name being typed before the formula bar's cursor on the last
+     frame it had the keyboard: the letters and underscores there in a
+     formula; empty when it does not have the keyboard. *)
+  | EFbarWord         : imguiE PrimString.string.
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -339,8 +348,9 @@ Definition modal_open_with (id text : PrimString.string) : itree imguiE unit :=
   trigger (EModalOpenWith id text).
 Definition imgui_table_column_resized : itree imguiE (bool * (int * Z)) :=
   trigger ETableColumnResized.
-Definition fbar_input (cur : PrimString.string)
-  : itree imguiE (PrimString.string * bool) := trigger (EFbarInput cur).
+Definition fbar_input (cur suggestions : PrimString.string)
+  : itree imguiE (PrimString.string * bool) :=
+  trigger (EFbarInput cur suggestions).
 Definition fbar_cursor (text : PrimString.string) : itree imguiE int :=
   trigger (EFbarCursor text).
 Definition fbar_focus (pos : int) : itree imguiE unit :=
@@ -348,6 +358,7 @@ Definition fbar_focus (pos : int) : itree imguiE unit :=
 Definition function_picker (catalogue : PrimString.string)
   : itree imguiE (bool * PrimString.string) :=
   trigger (EFunctionPicker catalogue).
+Definition fbar_word : itree imguiE PrimString.string := trigger EFbarWord.
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -433,10 +444,11 @@ Crane Extract Inductive imguiE => ""
     "prefs_helpers::set_pref(%a0, %a1)"
     "modal_helpers::open_with(%a0, %a1)"
     "imgui_helpers::table_column_resized()"
-    "imgui_helpers::fbar_input(%a0)"
+    "imgui_helpers::fbar_input(%a0, %a1)"
     "imgui_helpers::fbar_cursor(%a0)"
     "imgui_helpers::fbar_focus(%a0)"
-    "modal_helpers::function_picker(%a0)" ]
+    "modal_helpers::function_picker(%a0)"
+    "imgui_helpers::fbar_word()" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -586,10 +598,12 @@ Crane Extract Inlined Constant modal_open_with =>
 Crane Extract Inlined Constant imgui_table_column_resized =>
   "imgui_helpers::table_column_resized()" From "imgui_helpers.h".
 Crane Extract Inlined Constant fbar_input =>
-  "imgui_helpers::fbar_input(%a0)" From "imgui_helpers.h".
+  "imgui_helpers::fbar_input(%a0, %a1)" From "imgui_helpers.h".
 Crane Extract Inlined Constant fbar_cursor =>
   "imgui_helpers::fbar_cursor(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant fbar_focus =>
   "imgui_helpers::fbar_focus(%a0)" From "imgui_helpers.h".
 Crane Extract Inlined Constant function_picker =>
   "modal_helpers::function_picker(%a0)" From "modal_helpers.h".
+Crane Extract Inlined Constant fbar_word =>
+  "imgui_helpers::fbar_word()" From "imgui_helpers.h".

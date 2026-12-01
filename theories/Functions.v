@@ -1,7 +1,8 @@
 (* Copyright (c) 2026 CharlesCNorton.  Licensed under the MIT License. *)
-(* The formula functions as the Insert Function dialog offers them:
-   each function's name, its arguments, what it gives and an example
-   call, and the edit that opens a call of one in the formula bar. *)
+(* The formula functions as the Insert Function dialog and the formula
+   bar's suggestions offer them: each function's name, its arguments,
+   what it gives and an example call, the suggestions for a name being
+   typed, and the edit that opens a call of one in the formula bar. *)
 
 From Corelib Require Import PrimString PrimInt63.
 From Stdlib Require Import List.
@@ -158,6 +159,85 @@ Fixpoint catalogue_lines
   end.
 
 Definition catalogue : PrimString.string := catalogue_lines functions.
+
+(* The byte [c] with a-z raised to A-Z. *)
+Definition upper_byte (c : int) : int :=
+  if andb (PrimInt63.leb 97 c) (PrimInt63.leb c 122)
+  then PrimInt63.sub c 32 else c.
+
+(* Whether the bytes of [prefix], [len] long, from [i] on, raised to
+   upper case, match those of [name], over at most [fuel] bytes. *)
+Fixpoint prefix_from (name prefix : PrimString.string) (len i : int)
+    (fuel : nat) : bool :=
+  match fuel with
+  | O => true
+  | S fuel' =>
+    if PrimInt63.leb len i then true
+    else andb (PrimInt63.eqb (upper_byte (PrimString.get prefix i))
+                             (PrimString.get name i))
+              (prefix_from name prefix len (PrimInt63.add i 1) fuel')
+  end.
+
+(* Whether the upper-case [name] begins with [prefix] in either case;
+   a prefix is compared over its first 32 bytes, longer than any
+   function's name. *)
+Definition starts_with (name prefix : PrimString.string) : bool :=
+  andb (PrimInt63.leb (PrimString.length prefix) (PrimString.length name))
+       (prefix_from name prefix (PrimString.length prefix) 0 32).
+
+(* The calls of the first [k] functions of [fs] whose names begin with
+   [prefix], one per line. *)
+Fixpoint matching_calls
+    (fs : list (PrimString.string * PrimString.string * PrimString.string
+                * PrimString.string))
+    (prefix : PrimString.string) (k : nat) : PrimString.string :=
+  match fs with
+  | nil => ""
+  | (n, a, _, _) :: rest =>
+    if starts_with n prefix then
+      match k with
+      | O => ""
+      | S k' =>
+        PrimString.cat (call_text n a)
+          (PrimString.cat newline_char (matching_calls rest prefix k'))
+      end
+    else matching_calls rest prefix k
+  end.
+
+(* The formula bar's suggestions for the name being typed: the calls of
+   the functions whose names begin with [word] in either case, at most
+   eight, one per line; none for an empty word. *)
+Definition completions (word : PrimString.string) : PrimString.string :=
+  if PrimInt63.eqb (PrimString.length word) 0 then ""
+  else matching_calls functions word 8.
+
+Lemma completions_vlookup :
+  completions "vl"
+  = PrimString.cat "VLOOKUP(x, range, column[, approx])" newline_char.
+Proof. vm_compute. reflexivity. Qed.
+
+Lemma completions_empty_word : completions "" = "".
+Proof. vm_compute. reflexivity. Qed.
+
+Lemma completions_none : completions "QQ" = "".
+Proof. vm_compute. reflexivity. Qed.
+
+Lemma completions_in_order :
+  completions "Co"
+  = PrimString.cat "CONCAT(a, b)"
+      (PrimString.cat newline_char
+        (PrimString.cat "COUNT(range)"
+          (PrimString.cat newline_char
+            (PrimString.cat "COUNTA(range)"
+              (PrimString.cat newline_char
+                (PrimString.cat "COUNTIF(range, condition)" newline_char)))))).
+Proof. vm_compute. reflexivity. Qed.
+
+Lemma matching_calls_capped :
+  matching_calls functions "CO" 2
+  = PrimString.cat "CONCAT(a, b)"
+      (PrimString.cat newline_char (PrimString.cat "COUNT(range)" newline_char)).
+Proof. vm_compute. reflexivity. Qed.
 
 (* The formula-bar text [txt] with a call of [name] opened at byte
    [pos], clamped to the formula after its "=", and the place just past

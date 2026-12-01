@@ -7,6 +7,7 @@
 #define INCLUDED_IMGUI_HELPERS
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -367,13 +368,45 @@ inline std::pair<std::string, bool> input_text(const std::string& id,
 // ----- Formula bar ------------------------------------------------------
 // The formula bar's text field remembers where its cursor was and in
 // which text, and takes the keyboard, with its cursor where the app
-// asks, after a [fbar_focus].
+// asks, after a [fbar_focus].  It records the name being typed before
+// the cursor, and while it has the keyboard it shows the app's
+// suggestions for that name below it: Up and Down highlight one, and
+// Tab replaces the name with the highlighted function's opening call.
 
 inline std::string g_fbar_cursor_text;
 inline int64_t g_fbar_cursor = 0;
 inline int64_t g_fbar_focus_at = -1;
+inline std::string g_fbar_word;
+inline std::vector<std::string> g_fbar_suggestions;
+inline int g_fbar_pick = 0;
+
+// The name being typed before byte [pos] of the formula [s]: the
+// letters and underscores just before it, unless they follow a digit,
+// as an exponent does.  Empty when [s] is not a formula.
+inline std::string word_before(const char* s, int len, int pos) {
+  if (len == 0 || s[0] != '=') return "";
+  int b = pos;
+  while (b > 0 && (std::isalpha(static_cast<unsigned char>(s[b - 1])) ||
+                   s[b - 1] == '_'))
+    --b;
+  if (b > 0 && std::isdigit(static_cast<unsigned char>(s[b - 1]))) return "";
+  return std::string(s + b, static_cast<size_t>(pos - b));
+}
 
 inline int fbar_callback(ImGuiInputTextCallbackData* d) {
+  const int n = static_cast<int>(g_fbar_suggestions.size());
+  if (d->EventFlag == ImGuiInputTextFlags_CallbackCompletion && n > 0) {
+    const std::string& s =
+        g_fbar_suggestions[static_cast<size_t>(std::clamp(g_fbar_pick, 0, n - 1))];
+    const std::string call = s.substr(0, s.find('(') + 1);
+    const int w = static_cast<int>(
+        word_before(d->Buf, d->BufTextLen, d->CursorPos).size());
+    d->DeleteChars(d->CursorPos - w, w);
+    d->InsertChars(d->CursorPos, call.c_str());
+  } else if (d->EventFlag == ImGuiInputTextFlags_CallbackHistory && n > 0) {
+    g_fbar_pick += d->EventKey == ImGuiKey_UpArrow ? -1 : 1;
+    g_fbar_pick = std::clamp(g_fbar_pick, 0, n - 1);
+  }
   if (g_fbar_focus_at >= 0) {
     const int p = static_cast<int>(
         std::min<int64_t>(g_fbar_focus_at, d->BufTextLen));
@@ -382,21 +415,54 @@ inline int fbar_callback(ImGuiInputTextCallbackData* d) {
   }
   g_fbar_cursor = d->CursorPos;
   g_fbar_cursor_text.assign(d->Buf, static_cast<size_t>(d->BufTextLen));
+  std::string word = word_before(d->Buf, d->BufTextLen, d->CursorPos);
+  if (word != g_fbar_word) g_fbar_pick = 0;
+  g_fbar_word = std::move(word);
   return 0;
 }
 
-// (the text after this frame, whether Enter was pressed this frame).
-inline std::pair<std::string, bool> fbar_input(const std::string& cur) {
+// The formula bar with [suggestions], the calls offered for the name
+// being typed, one per line: (the text after this frame, whether
+// Enter was pressed this frame).
+inline std::pair<std::string, bool> fbar_input(const std::string& cur,
+                                               const std::string& suggestions) {
   static std::string buf;
+  g_fbar_suggestions.clear();
+  for (size_t at = 0; at < suggestions.size();) {
+    size_t end = suggestions.find('\n', at);
+    if (end == std::string::npos) end = suggestions.size();
+    if (end > at) g_fbar_suggestions.push_back(suggestions.substr(at, end - at));
+    at = end + 1;
+  }
   buf = cur;
   buf.resize(buf.size() + 256);  // headroom for typing
   if (g_fbar_focus_at >= 0) ImGui::SetKeyboardFocusHere();
-  const bool enter = ImGui::InputText(
-      "##fbar", buf.data(), buf.size() + 1,
-      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
-      fbar_callback);
+  ImGuiInputTextFlags flags =
+      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways;
+  if (!g_fbar_suggestions.empty())
+    flags |= ImGuiInputTextFlags_CallbackCompletion |
+             ImGuiInputTextFlags_CallbackHistory;
+  const bool enter = ImGui::InputText("##fbar", buf.data(), buf.size() + 1,
+                                      flags, fbar_callback);
+  if (!ImGui::IsItemActive()) g_fbar_word.clear();
+  if (ImGui::IsItemActive() && !g_fbar_suggestions.empty()) {
+    ImGui::SetNextWindowPos(
+        ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y));
+    ImGui::BeginTooltip();
+    const int n = static_cast<int>(g_fbar_suggestions.size());
+    for (int i = 0; i < n; ++i)
+      ImGui::Selectable(g_fbar_suggestions[static_cast<size_t>(i)].c_str(),
+                        i == std::clamp(g_fbar_pick, 0, n - 1));
+    ImGui::TextDisabled("Tab inserts; Up and Down choose");
+    ImGui::EndTooltip();
+  }
   return {std::string(buf.c_str()), enter};
 }
+
+// The name being typed before the formula bar's cursor, as of the
+// last frame the formula bar had the keyboard; empty when it does not
+// have it.
+inline std::string fbar_word() { return g_fbar_word; }
 
 // The formula bar's cursor in [text]: where it last was, when that was
 // in this text, else the end of the text.
