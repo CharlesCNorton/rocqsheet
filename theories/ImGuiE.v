@@ -175,7 +175,12 @@ Inductive imguiE : Type -> Type :=
   (* [EModalOpen id] with the text field of the prompt [id] holding the
      given text when it opens. *)
   | EModalOpenWith    : PrimString.string -> PrimString.string ->
-                        imguiE unit.
+                        imguiE unit
+  (* Inside the grid table after its rows: on the frame a drag of a
+     column border ends, (true, (c, w)) with the grid column c and the
+     width w it was dragged to, in pixels at the current zoom and the
+     default text size; (false, (0, 0)) otherwise. *)
+  | ETableColumnResized : imguiE (bool * (int * Z)).
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -318,6 +323,8 @@ Definition pref_set (key : PrimString.string) (v : Z) : itree imguiE unit :=
   trigger (EPrefSet key v).
 Definition modal_open_with (id text : PrimString.string) : itree imguiE unit :=
   trigger (EModalOpenWith id text).
+Definition imgui_table_column_resized : itree imguiE (bool * (int * Z)) :=
+  trigger ETableColumnResized.
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -401,7 +408,8 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::clip_origin(%a0)"
     "prefs_helpers::pref(%a0)"
     "prefs_helpers::set_pref(%a0, %a1)"
-    "modal_helpers::open_with(%a0, %a1)" ]
+    "modal_helpers::open_with(%a0, %a1)"
+    "imgui_helpers::table_column_resized()" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -548,3 +556,5 @@ Crane Extract Inlined Constant pref_set =>
   "prefs_helpers::set_pref(%a0, %a1)" From "prefs_helpers.h".
 Crane Extract Inlined Constant modal_open_with =>
   "modal_helpers::open_with(%a0, %a1)" From "modal_helpers.h".
+Crane Extract Inlined Constant imgui_table_column_resized =>
+  "imgui_helpers::table_column_resized()" From "imgui_helpers.h".

@@ -103,6 +103,9 @@ OpenGL ships with the OS as a framework; nothing extra to install.
 * Inserting or deleting a row or column moves formula references,
   formats, validation rules, merges and charts with the cells; a
   reference to a deleted cell becomes `#REF!`.
+* Dragging the border at the right of a column header sets the
+  column's width, as the View menu's Set Column Width does; widths are
+  kept at 100% zoom and saved with the workbook.
 * Ctrl+Z / Ctrl+Y undo and redo (100 levels), including row and
   column edits, merges, validation rules and column widths.
 * Ctrl+C copies the selection as tab-separated cell sources, and

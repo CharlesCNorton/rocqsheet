@@ -1493,6 +1493,60 @@ void test_column_widths() {
   ImGui::DestroyContext();
 }
 
+// A drag of a column border is reported once, when the button comes
+// up, as the grid column and its new width; the width the app then
+// gives the column holds.
+void test_column_drag() {
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  int64_t a_width = 80;
+  std::pair<bool, std::pair<int64_t, int64_t>> rz{};
+  float shown = 0.0f;
+  auto grid = [&] {
+    if (imgui_helpers::begin_table("grid", 3)) {
+      imgui_helpers::table_setup_freeze(1, 1);
+      imgui_helpers::table_setup_column("", 32);
+      imgui_helpers::table_setup_column("A", a_width);
+      imgui_helpers::table_setup_column("B", 80);
+      imgui_helpers::table_headers_row();
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(1);
+      ImGui::TextUnformatted("x");
+      rz = imgui_helpers::table_column_resized();
+      shown = ImGui::GetCurrentTable()->Columns[1].WidthRequest;
+      imgui_helpers::end_table();
+    }
+  };
+  widget_frame(grid);
+  widget_frame(grid);
+  ImGuiTable* t = ImGui::GetCurrentContext()->Tables.GetByIndex(0);
+  const float x = t->Columns[1].MaxX;
+  const float y = t->OuterRect.Min.y + 4.0f;
+  io.AddMousePosEvent(x, y);
+  widget_frame(grid);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  widget_frame(grid);
+  bool reported_while_held = false;
+  for (int k = 1; k <= 4; ++k) {
+    io.AddMousePosEvent(x + 10.0f * static_cast<float>(k), y);
+    widget_frame(grid);
+    reported_while_held = reported_while_held || rz.first;
+  }
+  check("column drag/not while held", !reported_while_held);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  widget_frame(grid);
+  check("column drag/reported", rz.first && rz.second.first == 0 &&
+                                    rz.second.second >= 115 &&
+                                    rz.second.second <= 125);
+  a_width = rz.second.second;
+  widget_frame(grid);
+  check("column drag/once", !rz.first);
+  widget_frame(grid);
+  check("column drag/width holds",
+        shown == static_cast<float>(a_width));
+  ImGui::DestroyContext();
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -1633,6 +1687,7 @@ int main() {
   test_column_widths();
   test_tab_context_and_prompt();
   test_tab_drag();
+  test_column_drag();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

@@ -104,6 +104,47 @@ Definition zoomed_col_width_of (base zoom_pct : Z) : Z :=
 (* Columns without an ls_col_widths override use 80px at 100%. *)
 Definition default_col_width : Z := 80%Z.
 
+(* The width at 100% zoom of a column shown [px] pixels wide at zoom
+   [zoom_pct]%, to the nearest pixel. *)
+Definition unzoomed_width (px zoom_pct : Z) : Z :=
+  Z.div (Z.add (Z.mul px 100%Z) (Z.div zoom_pct 2%Z)) zoom_pct.
+
+(* Column [c] dragged to [px] pixels wide at the current zoom takes the
+   width that is at 100% zoom, clamped to [20, 600], as one undo step;
+   a drag that leaves the column's width as it was changes nothing. *)
+Definition do_drag_col_width (ls : loop_state) (c : int) (px : Z)
+  : loop_state :=
+  let w := clamp_col_width (unzoomed_width px (ls_zoom ls)) in
+  let cur :=
+    match lookup_col_width (ls_col_widths ls) c with
+    | Some w0 => w0
+    | None => default_col_width
+    end in
+  if Z.eqb w cur then ls
+  else commit_doc ls "set column width"
+         (doc_widths ls (put_col_width (ls_col_widths ls) c w)).
+
+(* The workbook after the grid's frame: the column drag it reports,
+   when [resized], applied. *)
+Definition apply_col_drag (ls : loop_state) (resized : bool) (c : int)
+    (px : Z) : loop_state :=
+  if resized then do_drag_col_width ls c px else ls.
+
+Lemma unzoomed_width_smoke :
+  unzoomed_width 150 150 = 100%Z /\ unzoomed_width 81 200 = 41%Z.
+Proof. vm_compute. split; reflexivity. Qed.
+
+Theorem drag_col_width_smoke :
+  let ls := do_drag_col_width initial_loop_state 2 120 in
+  lookup_col_width (ls_col_widths ls) 2 = Some 120%Z /\
+  ls_dirty ls = true /\ length (ls_undo ls) = 1%nat.
+Proof. vm_compute. repeat split; reflexivity. Qed.
+
+Theorem drag_col_width_unchanged_smoke :
+  ls_col_widths (do_drag_col_width initial_loop_state 2 80)
+  = ls_col_widths initial_loop_state.
+Proof. vm_compute. reflexivity. Qed.
+
 Fixpoint setup_columns_w
     (ws : list (int * Z)) (zoom : Z) (c : nat) (count : nat)
   : itree imguiE unit :=
@@ -239,8 +280,11 @@ Definition render_grid (ls : loop_state) : itree imguiE loop_state :=
     imgui_clipper_begin (int_of_nat num_rows_nat) ;;
     ls' <- clipper_loop 8 ls num_cols_nat ;;
     imgui_clipper_end ;;
+    rz <- imgui_table_column_resized ;;
     imgui_end_table ;;
-    Ret ls'
+    let '(resized, cw) := rz in
+    let '(c, px) := cw in
+    Ret (apply_col_drag ls' resized c px)
   else
     Ret ls.
 

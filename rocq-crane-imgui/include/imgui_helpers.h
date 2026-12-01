@@ -6,6 +6,7 @@
 #ifndef INCLUDED_IMGUI_HELPERS
 #define INCLUDED_IMGUI_HELPERS
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -162,8 +163,7 @@ inline float size_scale() { return ImGui::GetFontSize() / 13.0f; }
 // The width each table column was last given, by table ID and column.
 // ImGui reads a column's initial width only when it creates the table,
 // so a column given a new width (a zoom, the Column Width prompt, a
-// change of text size) is resized explicitly; a width the user dragged
-// stands until the app gives the column another.
+// change of text size, a drag of its border) is resized explicitly.
 inline std::unordered_map<uint64_t, float> g_col_width_given;
 
 inline void table_setup_column(const std::string& label, int64_t width) {
@@ -181,6 +181,25 @@ inline void table_setup_column(const std::string& label, int64_t width) {
   g_col_width_given[key] = w;
   ImGui::TableSetColumnWidth(n, w);
 }
+// The table column whose border the user just finished dragging, as
+// grid column c (the table's column c + 1, after the row-number
+// column), with the width it was dragged to in pixels at the 13 px
+// font: (true, (c, w)) on the frame the drag ends, (false, (0, 0))
+// otherwise.  Called inside the table after its rows.  The column is
+// recorded as given that width, so the width the app then gives it
+// takes over, whether it is the dragged one or another.
+inline std::pair<bool, std::pair<int64_t, int64_t>> table_column_resized() {
+  ImGuiTable* t = ImGui::GetCurrentTable();
+  if (t == nullptr || t->ResizedColumn != -1 || t->LastResizedColumn < 1)
+    return {false, {0, 0}};
+  const int n = t->LastResizedColumn;
+  const float w = t->Columns[n].WidthRequest;
+  const uint64_t key =
+      (static_cast<uint64_t>(t->ID) << 32) | static_cast<uint32_t>(n);
+  g_col_width_given[key] = w;
+  return {true, {n - 1, static_cast<int64_t>(std::lround(w / size_scale()))}};
+}
+
 inline void table_headers_row() { ImGui::TableHeadersRow(); }
 inline void table_next_row() { ImGui::TableNextRow(); }
 inline void table_set_column_index(int64_t i) {
