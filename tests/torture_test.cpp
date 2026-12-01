@@ -4,7 +4,9 @@
 // spec-vs-impl correspondence with formula::eval_iter.
 
 #include "rocqsheet.h"
+#include "../src/chart_helpers.h"
 #include "../src/eval_iter.h"
+#include "../src/list_helpers.h"
 #include "../src/load_helpers.h"
 #include "../src/number_format_helpers.h"
 #include "../src/sheet_helpers.h"
@@ -1725,6 +1727,48 @@ void test_hovered_cell() {
   ImGui::DestroyContext();
 }
 
+// The New Chart dialog's answers make a chart whose title and axis
+// labels a save and load keep; a range is read in either corner order;
+// a histogram counts the values in equal bins.
+void test_new_chart() {
+  using chart_helpers::histogram_counts;
+  check("histogram/bins",
+        histogram_counts({1, 2, 2, 3, 9}, 4) == std::vector<int64_t>{3, 1, 0, 1});
+  check("histogram/equal values",
+        histogram_counts({5, 5}, 3) == std::vector<int64_t>{2});
+
+  const auto r = Parser::parse_range_text(" c5:a1 ");
+  check("range text/corners",
+        r.has_value() && S::cell_col_of(r->first) == 0 &&
+            S::cell_row_of(r->first) == 0 && S::cell_col_of(r->second) == 2 &&
+            S::cell_row_of(r->second) == 4);
+  check("range text/one cell", Parser::parse_range_text("B2").has_value());
+  check("range text/malformed",
+        !Parser::parse_range_text("A1:").has_value() &&
+            !Parser::parse_range_text("zz").has_value());
+
+  auto ls = empty_book();
+  const auto made = Edit::do_add_chart(ls, "A1:A3", Charts::chart_kind_of_z(5),
+                                       "Sales", "Month", "Units");
+  check("chart/added", made.has_value());
+  if (!made.has_value()) return;
+  auto back = SaveLoad::load_text(State::initial_loop_state,
+                                  SaveLoad::build_save_string(*made), "t.txt");
+  std::vector<Chart> cs;
+  list_helpers::list_to_vec(back.ls_charts, cs);
+  check("chart/kept by a save",
+        !cs.empty() && cs[0].chart_kind == ChartKind::e_CHARTHISTOGRAM &&
+            cs[0].chart_title == "Sales" && cs[0].chart_xlabel == "Month" &&
+            cs[0].chart_ylabel == "Units");
+  std::vector<Chart> before, undone;
+  list_helpers::list_to_vec(ls.ls_charts, before);
+  list_helpers::list_to_vec(Edit::do_undo(*made).ls_charts, undone);
+  check("chart/undo", undone.size() == before.size());
+  check("chart/bad range",
+        !Edit::do_add_chart(ls, "nowhere", Charts::chart_kind_of_z(0), "", "", "")
+             .has_value());
+}
+
 // The centre of tab [k] of the first tab bar, as laid out last frame;
 // a new tab bar has its tabs laid out from its second frame on.
 ImVec2 tab_centre(int k) {
@@ -1872,6 +1916,7 @@ int main() {
   test_goal_seek();
   test_cell_tips();
   test_hovered_cell();
+  test_new_chart();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

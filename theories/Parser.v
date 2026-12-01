@@ -1669,6 +1669,59 @@ Definition parse_date_literal (s : PrimString.string) : option Z :=
       end
   end.
 
+(* The cell a reference such as B5 names, in either case, with spaces
+   around it. *)
+Definition parse_ref_text (s : PrimString.string) : option CellRef :=
+  let t := str_upper (str_trim s) in
+  let len := PrimString.length t in
+  match read_ref (S (nat_of_int len)) t len 0 with
+  | Some (r, i) => if PrimInt63.eqb i len then Some r else None
+  | None => None
+  end.
+
+(* The first place from [i] on where [s] holds the byte [b]. *)
+Fixpoint find_byte (fuel : nat) (s : PrimString.string) (len i b : int)
+  : option int :=
+  match fuel with
+  | O => None
+  | S fuel' =>
+    if PrimInt63.leb len i then None
+    else if PrimInt63.eqb (char_to_int (PrimString.get s i)) b then Some i
+    else find_byte fuel' s len (PrimInt63.add i 1) b
+  end.
+
+(* The corners of a range written as two references around a colon,
+   such as A1:C5, or as one reference, which is a range of one cell,
+   with the top-left corner first whichever corners are written. *)
+Definition parse_range_text (s : PrimString.string)
+  : option (CellRef * CellRef) :=
+  let len := PrimString.length s in
+  let corners :=
+    match find_byte (S (nat_of_int len)) s len 0 58 with
+    | Some i =>
+      match parse_ref_text (PrimString.sub s 0 i),
+            parse_ref_text (PrimString.sub s (PrimInt63.add i 1)
+                              (PrimInt63.sub len (PrimInt63.add i 1))) with
+      | Some a, Some b => Some (a, b)
+      | _, _ => None
+      end
+    | None =>
+      match parse_ref_text s with
+      | Some a => Some (a, a)
+      | None => None
+      end
+    end in
+  match corners with
+  | Some (a, b) =>
+    let c1 := cell_col_of a in let c2 := cell_col_of b in
+    let r1 := cell_row_of a in let r2 := cell_row_of b in
+    Some (mkRef (if PrimInt63.ltb c2 c1 then c2 else c1)
+                (if PrimInt63.ltb r2 r1 then r2 else r1),
+          mkRef (if PrimInt63.ltb c2 c1 then c1 else c2)
+                (if PrimInt63.ltb r2 r1 then r1 else r2))
+  | None => None
+  end.
+
 (* Standalone integer-literal parser used for non-formula cell
    input.  Accepts surrounding whitespace and an optional leading
    minus sign.  The negated path uses [read_digits_neg] so the user

@@ -117,6 +117,11 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   that brings the formula to the goal: an integer when one reaches it
   exactly, else a float within a billionth of it.  A notice reports
   the outcome, and undo restores the cell.
+* The Data menu's New Chart asks for a range, starting as the
+  selection, a kind (line, bar, pie, scatter, area, or a histogram of
+  how often values occur), a title and axis labels, and adds the chart
+  to the Charts window; the chart is saved with the workbook and undo
+  removes it.
 * Dragging the border at the right of a column header sets the
   column's width, as the View menu's Set Column Width does; widths are
   kept at 100% zoom and saved with the workbook.

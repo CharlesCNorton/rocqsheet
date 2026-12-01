@@ -216,16 +216,6 @@ Definition seek_cell (s : Sheet) (target var : CellRef) (goal : PrimFloat.float)
 
 (* ----- The dialog's request ---------------------------------------- *)
 
-(* The cell a reference such as B5 names, in either case, with spaces
-   around it. *)
-Definition parse_ref_text (s : PrimString.string) : option CellRef :=
-  let t := str_upper (str_trim s) in
-  let len := PrimString.length t in
-  match read_ref (S (nat_of_int len)) t len 0 with
-  | Some (r, i) => if PrimInt63.eqb i len then Some r else None
-  | None => None
-  end.
-
 Definition parse_number (s : PrimString.string) : option PrimFloat.float :=
   match parse_int_literal s with
   | Some z => Some (float_of_z z)

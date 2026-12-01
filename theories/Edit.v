@@ -100,6 +100,19 @@ Definition doc_merges (ls : loop_state) (ms : MergeList) : undo_entry :=
      ue_named_ranges := ls_named_ranges ls;
      ue_desc := "" |}.
 
+(* The current document with the charts replaced. *)
+Definition doc_charts (ls : loop_state) (cs : list Chart) : undo_entry :=
+  {| ue_sheet := ls_sheet ls;
+     ue_edit_buf := ls_edit_buf ls;
+     ue_parse_errs := ls_parse_errs ls;
+     ue_formats := ls_formats ls;
+     ue_charts := cs;
+     ue_merges := ls_merges ls;
+     ue_validation := ls_validation ls;
+     ue_col_widths := ls_col_widths ls;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_desc := "" |}.
+
 (* The current document with the validation rules replaced. *)
 Definition doc_validation (ls : loop_state) (vm : ValidationMap)
   : undo_entry :=
@@ -319,6 +332,22 @@ Definition switch_to_sheet (ls : loop_state) (new_idx : int) : loop_state :=
        ls_path := ls_path ls;
        ls_rev := Z.add (ls_rev ls) 1 |}.
 
+(* ----- Charts ------------------------------------------------------ *)
+
+(* A chart of [kind] over the range written [range], with a title and
+   axis labels, added as one undo step; None when [range] names no
+   range. *)
+Definition do_add_chart (ls : loop_state) (range : PrimString.string)
+    (kind : ChartKind) (title xlabel ylabel : PrimString.string)
+  : option loop_state :=
+  match parse_range_text range with
+  | Some (tl, br) =>
+    Some (commit_doc ls "new chart"
+            (doc_charts ls (mkChart kind tl br title xlabel ylabel
+                              :: ls_charts ls)))
+  | None => None
+  end.
+
 (* ----- Sheet order ------------------------------------------------ *)
 
 (* Where place [k] goes when the item at [from] moves to [to] and the
@@ -484,7 +513,8 @@ Fixpoint ge_map_charts (ge : grid_edit) (cs : list Chart) : list Chart :=
   | c :: rest =>
     match ge_map_range ge (chart_tl c) (chart_br c) with
     | Some (tl, br) =>
-      mkChart (chart_kind c) tl br (chart_title c) :: ge_map_charts ge rest
+      mkChart (chart_kind c) tl br (chart_title c) (chart_xlabel c)
+        (chart_ylabel c) :: ge_map_charts ge rest
     | None => ge_map_charts ge rest
     end
   end.

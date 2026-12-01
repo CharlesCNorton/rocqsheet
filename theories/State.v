@@ -738,9 +738,9 @@ Definition initial_other_sheets : list (int * Sheet) :=
   [(1%uint63, sales_sheet)].
 
 Definition initial_charts : list Chart :=
-  [ mkChart ChartLine    (ref_at 0 0) (ref_at 3 0) []
-  ; mkChart ChartBar     (ref_at 0 2) (ref_at 3 2) []
-  ; mkChart ChartScatter (ref_at 0 4) (ref_at 2 4) [] ].
+  [ mkChart ChartLine    (ref_at 0 0) (ref_at 3 0) "" "" ""
+  ; mkChart ChartBar     (ref_at 0 2) (ref_at 3 2) "" "" ""
+  ; mkChart ChartScatter (ref_at 0 4) (ref_at 2 4) "" "" "" ].
 
 (* Default workbook randomness seed; any fixed value works, the
    reproducibility contract only needs save / load to preserve it. *)

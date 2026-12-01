@@ -38,7 +38,8 @@
 template <typename T> struct List;
 namespace chart_helpers {
 void chart_render(int64_t kind, const List<int64_t>& values,
-                  const std::string& title);
+                  const std::string& title, const std::string& xlabel,
+                  const std::string& ylabel);
 }  // namespace chart_helpers
 namespace pdf_helpers {
 using PdfTextEntry = std::pair<std::pair<int64_t, int64_t>, std::string>;

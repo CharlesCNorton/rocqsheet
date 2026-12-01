@@ -133,9 +133,12 @@ Inductive imguiE : Type -> Type :=
                         int ->
                         imguiE ((int * (bool * int)) * (bool * (int * int)))
   (* Inline chart drawing.  [kind] is encoded as Z (0=line, 1=bar,
-     2=pie, 3=scatter); [values] is the row-major list of cell values
-     in the chart's range; [title] is shown in the chart border. *)
-  | EChartRender      : Z -> list Z -> PrimString.string -> imguiE unit
+     2=pie, 3=scatter, 4=area, 5=histogram); [values] is the
+     row-major list of cell values in the chart's range; the title
+     shows at the chart's top left, the y-axis label at its top right
+     and the x-axis label under the plot. *)
+  | EChartRender      : Z -> list Z -> PrimString.string ->
+                        PrimString.string -> PrimString.string -> imguiE unit
   (* Emit a PDF 1.4 file at [path].  Each page is a flat list of
      (x, y, text) tuples in PDF coordinates already, so the C++ side
      never needs to know the spreadsheet's [Cell] layout.  Returns
@@ -215,7 +218,14 @@ Inductive imguiE : Type -> Type :=
      (false, _) when the mouse is over none. *)
   | EHoveredCell      : imguiE (bool * (int * int))
   (* A tooltip at the mouse showing the text. *)
-  | ETooltip          : PrimString.string -> imguiE unit.
+  | ETooltip          : PrimString.string -> imguiE unit
+  (* The New Chart dialog, its range field holding the text it was
+     opened with: (true, (range, (kind, (title, (x-axis label, y-axis
+     label))))) on the frame it is confirmed, the kind numbered as for
+     [EChartRender]; (false, _) otherwise. *)
+  | EModalChartWizard : imguiE (bool * (PrimString.string * (Z *
+                          (PrimString.string *
+                           (PrimString.string * PrimString.string))))).
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -330,8 +340,8 @@ Definition imgui_tab_bar_select (id : PrimString.string)
   : itree imguiE ((int * (bool * int)) * (bool * (int * int))) :=
   trigger (ETabBarSelect id names current).
 Definition imgui_chart_render (kind : Z) (values : list Z)
-                              (title : PrimString.string)
-  : itree imguiE unit := trigger (EChartRender kind values title).
+                              (title xlabel ylabel : PrimString.string)
+  : itree imguiE unit := trigger (EChartRender kind values title xlabel ylabel).
 Definition imgui_pdf_emit (pages : list (list (Z * Z * PrimString.string)))
                           (path : PrimString.string)
   : itree imguiE bool := trigger (EPdfEmit pages path).
@@ -381,6 +391,11 @@ Definition hovered_cell : itree imguiE (bool * (int * int)) :=
   trigger EHoveredCell.
 Definition imgui_tooltip (text : PrimString.string) : itree imguiE unit :=
   trigger (ETooltip text).
+Definition modal_chart_wizard
+  : itree imguiE (bool * (PrimString.string * (Z *
+                   (PrimString.string *
+                    (PrimString.string * PrimString.string))))) :=
+  trigger EModalChartWizard.
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -451,7 +466,7 @@ Crane Extract Inductive imguiE => ""
     "imgui_helpers::same_line()"
     "imgui_helpers::fbar_ref_label(%a0)"
     "imgui_helpers::tab_bar_select(%a0, %a1, %a2)"
-    "chart_helpers::chart_render(%a0, %a1, %a2)"
+    "chart_helpers::chart_render(%a0, %a1, %a2, %a3, %a4)"
     "pdf_helpers::emit_pdf(%a0, %a1)"
     "imgui_helpers::file_unlock(%a0)"
     "imgui_helpers::status_lookup(%a0)"
@@ -474,7 +489,8 @@ Crane Extract Inductive imguiE => ""
     "modal_helpers::goal_seek()"
     "modal_helpers::notice(%a0)"
     "imgui_helpers::hovered_cell()"
-    "imgui_helpers::tooltip(%a0)" ]
+    "imgui_helpers::tooltip(%a0)"
+    "modal_helpers::chart_wizard()" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -594,7 +610,7 @@ Crane Extract Inlined Constant fbar_ref_label =>
 Crane Extract Inlined Constant imgui_tab_bar_select =>
   "imgui_helpers::tab_bar_select(%a0, %a1, %a2)" From "imgui_helpers.h".
 Crane Extract Inlined Constant imgui_chart_render =>
-  "chart_helpers::chart_render(%a0, %a1, %a2)" From "imgui_helpers.h".
+  "chart_helpers::chart_render(%a0, %a1, %a2, %a3, %a4)" From "imgui_helpers.h".
 Crane Extract Inlined Constant imgui_pdf_emit =>
   "pdf_helpers::emit_pdf(%a0, %a1)" From "imgui_helpers.h".
 Crane Extract Inlined Constant file_unlock =>
@@ -641,3 +657,5 @@ Crane Extract Inlined Constant hovered_cell =>
   "imgui_helpers::hovered_cell()" From "imgui_helpers.h".
 Crane Extract Inlined Constant imgui_tooltip =>
   "imgui_helpers::tooltip(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant modal_chart_wizard =>
+  "modal_helpers::chart_wizard()" From "modal_helpers.h".

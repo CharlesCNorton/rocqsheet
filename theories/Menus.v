@@ -146,6 +146,15 @@ Definition data_menu (ls : loop_state) : itree imguiE loop_state :=
            | None => ""
            end)
    else Ret tt) ;;
+  (* New Chart, the range starting as the selection. *)
+  ch_clicked <- imgui_menu_item "New Chart..." true ;;
+  (if ch_clicked
+   then modal_open_with "New Chart"
+          (match selection_rect ls3 with
+           | Some (tl, br) => range_label tl br
+           | None => ""
+           end)
+   else Ret tt) ;;
   Ret ls3.
 
 (* One entry of a preference menu: ticked when [cur], the value in

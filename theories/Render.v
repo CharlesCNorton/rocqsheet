@@ -240,19 +240,29 @@ Definition chart_values (s : Sheet) (c : Chart) : list Z :=
 
 Definition chart_kind_to_z (k : ChartKind) : Z :=
   match k with
-  | ChartLine    => 0%Z
-  | ChartBar     => 1%Z
-  | ChartPie     => 2%Z
-  | ChartScatter => 3%Z
+  | ChartLine      => 0%Z
+  | ChartBar       => 1%Z
+  | ChartPie       => 2%Z
+  | ChartScatter   => 3%Z
+  | ChartArea      => 4%Z
+  | ChartHistogram => 5%Z
   end.
 
 Definition chart_default_title (k : ChartKind) : PrimString.string :=
   match k with
-  | ChartLine    => "Line"
-  | ChartBar     => "Bar"
-  | ChartPie     => "Pie"
-  | ChartScatter => "Scatter"
+  | ChartLine      => "Line"
+  | ChartBar       => "Bar"
+  | ChartPie       => "Pie"
+  | ChartScatter   => "Scatter"
+  | ChartArea      => "Area"
+  | ChartHistogram => "Histogram"
   end.
+
+(* A chart's title, or its kind's name when it has none. *)
+Definition chart_shown_title (c : Chart) : PrimString.string :=
+  if PrimInt63.eqb (PrimString.length (chart_title c)) 0
+  then chart_default_title (chart_kind c)
+  else chart_title c.
 
 Fixpoint render_charts_aux
     (s : Sheet) (cs : list Chart) : itree imguiE unit :=
@@ -260,8 +270,8 @@ Fixpoint render_charts_aux
   | nil => Ret tt
   | c :: rest =>
     let vs := chart_values s c in
-    imgui_chart_render (chart_kind_to_z (chart_kind c))
-                       vs (chart_default_title (chart_kind c)) ;;
+    imgui_chart_render (chart_kind_to_z (chart_kind c)) vs
+      (chart_shown_title c) (chart_xlabel c) (chart_ylabel c) ;;
     render_charts_aux s rest
   end.
 

@@ -333,16 +333,29 @@ Definition save_chart_kind_token (k : ChartKind) : PrimString.string :=
   | ChartBar     => "B"
   | ChartPie     => "P"
   | ChartScatter => "S"
+  | ChartArea    => "A"
+  | ChartHistogram => "H"
   end.
 
-(* C=kind,tl_col,tl_row,br_col,br_row *)
+(* [tag] and the escaped text [t] as a line; nothing for empty text. *)
+Definition text_line (tag t : PrimString.string) : PrimString.string :=
+  if PrimInt63.eqb (PrimString.length t) 0 then ""
+  else PrimString.cat tag (PrimString.cat (escape_line t) newline_str).
+
+(* C=kind,tl_col,tl_row,br_col,br_row, then T=title, U=x-axis label and
+   Y=y-axis label for those that are set, which apply to the chart of
+   the C= line before them. *)
 Definition save_chart_line (c : Chart) : PrimString.string :=
   PrimString.cat "C=" (
   PrimString.cat (save_chart_kind_token (chart_kind c)) (
   PrimString.cat comma (
   PrimString.cat (coord_text (chart_tl c)) (
   PrimString.cat comma (
-  PrimString.cat (coord_text (chart_br c)) newline_str))))).
+  PrimString.cat (coord_text (chart_br c)) (
+  PrimString.cat newline_str (
+  PrimString.cat (text_line "T=" (chart_title c)) (
+  PrimString.cat (text_line "U=" (chart_xlabel c))
+                 (text_line "Y=" (chart_ylabel c)))))))))).
 
 (* Charts are kept newest first and written oldest first, so a load,
    which adds each to the front, rebuilds the same list. *)
@@ -643,6 +656,8 @@ Definition parse_chart_kind (b : int) : ChartKind :=
   if PrimInt63.eqb b 66 then ChartBar
   else if PrimInt63.eqb b 80 then ChartPie
   else if PrimInt63.eqb b 83 then ChartScatter
+  else if PrimInt63.eqb b 65 then ChartArea
+  else if PrimInt63.eqb b 72 then ChartHistogram
   else ChartLine.
 
 (* C=kind,tl_col,tl_row,br_col,br_row *)
@@ -655,9 +670,31 @@ Definition load_chart_line (ls : loop_state) (ln : PrimString.string)
     match parse_two_refs ln len 4 (S (nat_of_int len)) with
     | None => ls
     | Some (tl, br) =>
-      with_tables ls (ls_formats ls) (mkChart kind tl br [] :: ls_charts ls)
+      with_tables ls (ls_formats ls)
+        (mkChart kind tl br "" "" "" :: ls_charts ls)
         (ls_merges ls) (ls_validation ls) (ls_col_widths ls)
     end.
+
+(* The charts with the newest one's title (when [which] is 0), x-axis
+   label (1) or y-axis label (2) set to [t]. *)
+Definition set_newest_chart_text (cs : list Chart) (which : nat)
+    (t : PrimString.string) : list Chart :=
+  match cs with
+  | nil => nil
+  | c :: rest =>
+    mkChart (chart_kind c) (chart_tl c) (chart_br c)
+      (if Nat.eqb which 0 then t else chart_title c)
+      (if Nat.eqb which 1 then t else chart_xlabel c)
+      (if Nat.eqb which 2 then t else chart_ylabel c) :: rest
+  end.
+
+(* T=title, U=x-axis label, Y=y-axis label of the chart loaded last. *)
+Definition load_chart_text_line (ls : loop_state) (ln : PrimString.string)
+    (which : nat) : loop_state :=
+  let t := unescape_line
+             (PrimString.sub ln 2 (PrimInt63.sub (PrimString.length ln) 2)) in
+  with_tables ls (ls_formats ls) (set_newest_chart_text (ls_charts ls) which t)
+    (ls_merges ls) (ls_validation ls) (ls_col_widths ls).
 
 (* R=<seed> *)
 Definition load_seed_line (ls : loop_state) (ln : PrimString.string)
@@ -803,6 +840,9 @@ Definition load_directive (ls : loop_state) (c : int) (ln : PrimString.string)
   else if PrimInt63.eqb c 90 then load_freeze_line ls ln
   else if PrimInt63.eqb c 68 then load_validation_line ls ln
   else if PrimInt63.eqb c 88 then load_overlay_line ls ln
+  else if PrimInt63.eqb c 84 then load_chart_text_line ls ln 0
+  else if PrimInt63.eqb c 85 then load_chart_text_line ls ln 1
+  else if PrimInt63.eqb c 89 then load_chart_text_line ls ln 2
   else ls.
 
 (* A cell line "col,row,text".  Text that makes a cell is written to
@@ -1115,6 +1155,19 @@ Definition run_goal_seek (ls : loop_state)
   modal_open_with "Goal Seek result" (snd r) ;;
   Ret (fst r).
 
+(* A chart from the New Chart dialog's answers; a range that names no
+   range leaves the workbook alone and says so in a notice. *)
+Definition run_add_chart (ls : loop_state) (range : PrimString.string)
+    (kind : Z) (title xlabel ylabel : PrimString.string)
+  : itree imguiE loop_state :=
+  match do_add_chart ls range (chart_kind_of_z kind) title xlabel ylabel with
+  | Some l => Ret l
+  | None =>
+    modal_open_with "New Chart result"
+      "Give the range as two cells around a colon, such as A1:D1, or as one cell." ;;
+    Ret ls
+  end.
+
 (* Per-frame modal pump.  Renders every registered modal; the active
    one (armed through [modal_open]) draws and reports the user's
    answer on its commit frame. *)
@@ -1144,10 +1197,19 @@ Definition render_modals (ls : loop_state) : itree imguiE loop_state :=
   let '(gto, gby) := grest in
   ls0f <- (if gdone then run_goal_seek ls0e gset gto gby else Ret ls0e) ;;
   modal_notice "Goal Seek result" ;;
+  nc <- modal_chart_wizard ;;
+  let '(cdone, c1) := nc in
+  let '(crange, c2) := c1 in
+  let '(ckind, c3) := c2 in
+  let '(ctitle, c4) := c3 in
+  let '(cx, cy) := c4 in
+  ls0g <- (if cdone then run_add_chart ls0f crange ckind ctitle cx cy
+           else Ret ls0f) ;;
+  modal_notice "New Chart result" ;;
   (* Crash recovery: OK loads the autosave, Cancel retires it. *)
   rec <- modal_confirm "Recover autosave?"
            "An autosave newer than the last save exists. Load it?" ;;
-  ls1 <- (if Z.eqb rec 1%Z then do_recover_autosave ls0f else Ret ls0f) ;;
+  ls1 <- (if Z.eqb rec 1%Z then do_recover_autosave ls0g else Ret ls0g) ;;
   (if Z.eqb rec 2%Z then file_delete (autosave_of (ls_path ls1)) else Ret tt) ;;
   (* Opening another file over unsaved changes.  Save-and-open opens
      only when the save went through; discard-and-open retires the

@@ -304,6 +304,53 @@ goal_seek() {
   return {done, {set_buf, {to_buf, by_buf}}};
 }
 
+// The New Chart dialog: the range, which starts with the text the
+// dialog was armed with, the kind (line, bar, pie, scatter, area,
+// histogram, numbered from 0), the title and the axis labels.  Returns
+// (done, (range, (kind, (title, (x label, y label))))), done exactly on
+// the frame OK is clicked or Enter is pressed.
+inline std::pair<bool,
+                 std::pair<std::string,
+                           std::pair<int64_t,
+                                     std::pair<std::string,
+                                               std::pair<std::string,
+                                                         std::string>>>>>
+chart_wizard() {
+  static char range_buf[32] = "";
+  static char title_buf[128] = "";
+  static char x_buf[64] = "";
+  static char y_buf[64] = "";
+  static int kind = 0;
+  const char* id = "New Chart";
+  bool done = false;
+  if (consume_pending(id)) {
+    std::snprintf(range_buf, sizeof range_buf, "%s", g_pending_text.c_str());
+    g_pending_text.clear();
+    title_buf[0] = x_buf[0] = y_buf[0] = '\0';
+    kind = 0;
+  }
+  if (ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    static const char* const kinds[] = {"Line", "Bar", "Pie",
+                                        "Scatter", "Area", "Histogram"};
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    const ImGuiInputTextFlags f = ImGuiInputTextFlags_EnterReturnsTrue;
+    bool enter = ImGui::InputText("Range", range_buf, sizeof range_buf, f);
+    ImGui::Combo("Kind", &kind, kinds, 6);
+    enter = ImGui::InputText("Title", title_buf, sizeof title_buf, f) || enter;
+    enter = ImGui::InputText("X axis label", x_buf, sizeof x_buf, f) || enter;
+    enter = ImGui::InputText("Y axis label", y_buf, sizeof y_buf, f) || enter;
+    ImGui::Separator();
+    if (button("OK", 120) || enter) {
+      done = true;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (button("Cancel", 120)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+  return {done, {range_buf, {kind, {title_buf, {x_buf, y_buf}}}}};
+}
+
 // A notice: the text the popup [id] was armed with and an OK button.
 inline void notice(const std::string& id) {
   static std::string text;
