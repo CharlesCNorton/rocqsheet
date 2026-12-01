@@ -1010,6 +1010,48 @@ Theorem in_selection_smoke :
   = (true, false, false).
 Proof. vm_compute. reflexivity. Qed.
 
+(* The rectangle [tl:br] selected with its top-left corner as the
+   active cell. *)
+Definition select_rect (ls : loop_state) (tl br : CellRef) : loop_state :=
+  extend_selection (select_cell ls tl) br.
+
+(* Ctrl+Space, Shift+Space and Ctrl+Shift+Space: the active cell's
+   column, its row, or the whole grid. *)
+Definition select_column (ls : loop_state) : loop_state :=
+  match ls_selected ls with
+  | None => ls
+  | Some a =>
+    select_rect ls (mkRef (cell_col_of a) 0)
+                   (mkRef (cell_col_of a) (PrimInt63.sub NUM_ROWS 1))
+  end.
+
+Definition select_row (ls : loop_state) : loop_state :=
+  match ls_selected ls with
+  | None => ls
+  | Some a =>
+    select_rect ls (mkRef 0 (cell_row_of a))
+                   (mkRef (PrimInt63.sub NUM_COLS 1) (cell_row_of a))
+  end.
+
+Definition select_all (ls : loop_state) : loop_state :=
+  select_rect ls (mkRef 0 0)
+                 (mkRef (PrimInt63.sub NUM_COLS 1) (PrimInt63.sub NUM_ROWS 1)).
+
+Theorem select_column_smoke :
+  selection_rect (select_column (select_cell initial_loop_state (mkRef 2 5)))
+  = Some (mkRef 2 0, mkRef 2 199).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem select_row_smoke :
+  selection_rect (select_row (select_cell initial_loop_state (mkRef 2 5)))
+  = Some (mkRef 0 5, mkRef 259 5).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem select_all_smoke :
+  selection_rect (select_all (select_cell initial_loop_state (mkRef 2 5)))
+  = Some (mkRef 0 0, mkRef 259 199).
+Proof. vm_compute. reflexivity. Qed.
+
 Theorem select_cell_collapses_selection_smoke :
   selection_rect
     (select_cell

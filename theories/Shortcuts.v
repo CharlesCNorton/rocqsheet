@@ -367,4 +367,12 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
   let ls39 := cond_apply (andb grid se) extend_end ls38 in
   stab <- shift_key_pressed "Tab" ;;
   let ls40 := cond_apply (andb grid stab) do_left ls39 in
-  Ret ls40.
+  (* Ctrl+Space selects the active cell's column, Shift+Space its row,
+     Ctrl+Shift+Space the whole grid. *)
+  csp <- ctrl_key_pressed " " ;;
+  let ls41 := cond_apply (andb grid csp) select_column ls40 in
+  ssp <- shift_key_pressed "Space" ;;
+  let ls42 := cond_apply (andb grid ssp) select_row ls41 in
+  cssp <- ctrl_shift_key_pressed " " ;;
+  let ls43 := cond_apply (andb grid cssp) select_all ls42 in
+  Ret ls43.

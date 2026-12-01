@@ -1299,6 +1299,18 @@ void test_range_selection() {
   check("select/up at row 1", top.ls_selected->ref_row == 0);
   auto left = Shortcuts::do_left(State::select_cell(empty_book(), S::CellRef{0, 5}));
   check("select/left at column A", left.ls_selected->ref_col == 0);
+  auto col = State::select_column(State::select_cell(empty_book(), S::CellRef{2, 5}));
+  rect = State::selection_rect(col);
+  check("select/column",
+        rect.has_value() && rect->first.ref_col == 2 &&
+            rect->first.ref_row == 0 && rect->second.ref_col == 2 &&
+            rect->second.ref_row == 199);
+  auto all = State::select_all(State::select_cell(empty_book(), S::CellRef{2, 5}));
+  rect = State::selection_rect(all);
+  check("select/all",
+        rect.has_value() && rect->first.ref_col == 0 &&
+            rect->first.ref_row == 0 && rect->second.ref_col == 259 &&
+            rect->second.ref_row == 199);
 }
 
 }  // namespace

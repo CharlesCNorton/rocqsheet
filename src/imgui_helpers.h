@@ -501,7 +501,7 @@ inline bool want_text_input() {
 }
 
 // The key of a one-character shortcut name: a letter, a digit, '`',
-// '=' or '-'.
+// '=', '-' or a space.
 inline ImGuiKey shortcut_key(const std::string& k) {
   if (k.size() != 1) return ImGuiKey_None;
   char c = k[0];
@@ -511,6 +511,7 @@ inline ImGuiKey shortcut_key(const std::string& k) {
   if (c == '`') return ImGuiKey_GraveAccent;
   if (c == '=') return ImGuiKey_Equal;
   if (c == '-') return ImGuiKey_Minus;
+  if (c == ' ') return ImGuiKey_Space;
   return ImGuiKey_None;
 }
 
@@ -558,6 +559,7 @@ inline ImGuiKey named_key(const std::string& k) {
   if (k == "PageDown")  return ImGuiKey_PageDown;
   if (k == "Delete")    return ImGuiKey_Delete;
   if (k == "Enter")     return ImGuiKey_Enter;
+  if (k == "Space")     return ImGuiKey_Space;
   return ImGuiKey_None;
 }
 
