@@ -50,6 +50,21 @@ inline persistent_array<Cell> swap_rows(persistent_array<Cell> s, int64_t a,
   return s;
 }
 
+// [sheet_map_rect]: each cell r of the rectangle tl:br replaced by
+// f(r), row by row.  The first in-place set copies the shared sheet
+// once; the rest write into that copy.
+template <typename Cell, typename Ref, typename F>
+inline persistent_array<Cell> map_rect(persistent_array<Cell> s,
+                                       const Ref& tl, const Ref& br,
+                                       int64_t cols, F f) {
+  for (int64_t r = tl.ref_row; r <= br.ref_row; ++r) {
+    for (int64_t c = tl.ref_col; c <= br.ref_col; ++c) {
+      s = std::move(s).set(r * cols + c, f(Ref{c, r}));
+    }
+  }
+  return s;
+}
+
 // [sheet_is_empty]: whether the first [n] cells are all empty.
 template <typename Cell>
 inline bool all_empty(const persistent_array<Cell>& s, int64_t n) {

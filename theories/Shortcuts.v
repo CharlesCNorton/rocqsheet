@@ -13,6 +13,7 @@ From Rocqsheet Require Import State.
 From Rocqsheet Require Import Edit.
 From Rocqsheet Require Import SaveLoad.
 From Rocqsheet Require Import Render.
+From Rocqsheet Require Import RangeOps.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -181,13 +182,6 @@ Definition do_ctrl_left  : loop_state -> loop_state :=
   do_ctrl_arrow (PrimInt63.sub 0 1) 0.
 Definition do_ctrl_right : loop_state -> loop_state := do_ctrl_arrow 1 0.
 
-(* Delete clears the selected cell without writing to clipboard. *)
-Definition do_clear_cell (ls : loop_state) : loop_state :=
-  match ls_selected ls with
-  | None => ls
-  | Some r => commit_to ls r ""
-  end.
-
 (* Ctrl+X cuts: copy to OS clipboard, then clear. *)
 Definition do_cut (ls : loop_state) : itree imguiE loop_state :=
   match ls_selected ls with
@@ -311,9 +305,9 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
   let ls21 := cond_apply (andb grid cl) do_ctrl_left ls20 in
   cr <- ctrl_arrow_pressed "Right" ;;
   let ls22 := cond_apply (andb grid cr) do_ctrl_right ls21 in
-  (* Delete clears the selected cell; Ctrl+X copies then clears. *)
+  (* Delete clears the selected cells; Ctrl+X copies then clears. *)
   del <- key_pressed "Delete" ;;
-  let ls23 := cond_apply (andb grid del) do_clear_cell ls22 in
+  let ls23 := cond_apply (andb grid del) do_clear_selection ls22 in
   x <- ctrl_key_pressed "x" ;;
   ls24 <- (if andb grid x then do_cut ls23 else Ret ls23) ;;
   (* Ctrl+C copies the selected cell's text; Ctrl+V puts the clipboard
@@ -375,4 +369,7 @@ Definition handle_shortcuts (ls : loop_state) : itree imguiE loop_state :=
   let ls42 := cond_apply (andb grid ssp) select_row ls41 in
   cssp <- ctrl_shift_key_pressed " " ;;
   let ls43 := cond_apply (andb grid cssp) select_all ls42 in
-  Ret ls43.
+  (* Ctrl+B turns bold on or off across the selection. *)
+  bold <- ctrl_key_pressed "b" ;;
+  let ls44 := cond_apply (andb grid bold) do_toggle_bold ls43 in
+  Ret ls44.

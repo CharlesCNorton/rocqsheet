@@ -13,6 +13,7 @@ From Rocqsheet Require Import Edit.
 From Rocqsheet Require Import SaveLoad.
 From Rocqsheet Require Import Render.
 From Rocqsheet Require Import Shortcuts.
+From Rocqsheet Require Import RangeOps.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -93,7 +94,18 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
   swp_clicked <- imgui_menu_item "Swap With Row Below" has_sel ;;
   let ls_s := cond_apply swp_clicked do_swap_with_next_row ls_dc in
   mrg_clicked <- imgui_menu_item "Merge Cell Right" has_sel ;;
-  let ls_m := cond_apply mrg_clicked do_merge_right ls_s in
+  let ls_m0 := cond_apply mrg_clicked do_merge_right ls_s in
+  (* Edits of the whole selection. *)
+  clr_clicked <- imgui_menu_item "Clear Cells (Delete)" has_sel ;;
+  let ls_m1 := cond_apply clr_clicked do_clear_selection ls_m0 in
+  fd_clicked <- imgui_menu_item "Fill Down" has_sel ;;
+  let ls_m2 := cond_apply fd_clicked do_fill_down ls_m1 in
+  fr_clicked <- imgui_menu_item "Fill Right" has_sel ;;
+  let ls_m3 := cond_apply fr_clicked do_fill_right ls_m2 in
+  pf_clicked <- imgui_menu_item "Paint Format From Active Cell" has_sel ;;
+  let ls_m4 := cond_apply pf_clicked do_paint_format ls_m3 in
+  b_clicked <- imgui_menu_item "Bold (Ctrl+B)" has_sel ;;
+  let ls_m := cond_apply b_clicked do_toggle_bold ls_m4 in
   (* The menu entry opens the Find / Replace modal; the
      per-frame modal pump applies the committed pair. *)
   rep_clicked <- imgui_menu_item "Find / Replace... (Ctrl+H)" true ;;
@@ -115,7 +127,12 @@ Definition data_menu (ls : loop_state) : itree imguiE loop_state :=
   (if set_clicked then modal_open "Validation Rule" else Ret tt) ;;
   clr_clicked <- imgui_menu_item "Clear Validation Rule" has_sel ;;
   let ls1 := cond_apply clr_clicked do_clear_validation ls in
-  Ret ls1.
+  (* Sort the selected rows by the active cell's column. *)
+  asc_clicked <- imgui_menu_item "Sort Ascending" has_sel ;;
+  let ls2 := cond_apply asc_clicked (do_sort false) ls1 in
+  desc_clicked <- imgui_menu_item "Sort Descending" has_sel ;;
+  let ls3 := cond_apply desc_clicked (do_sort true) ls2 in
+  Ret ls3.
 
 (* View menu: Show Formulas + Auto-Recalc toggles, Zoom controls. *)
 Definition view_menu (ls : loop_state) : itree imguiE loop_state :=

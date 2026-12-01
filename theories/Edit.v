@@ -114,6 +114,19 @@ Definition doc_validation (ls : loop_state) (vm : ValidationMap)
      ue_named_ranges := ls_named_ranges ls;
      ue_desc := "" |}.
 
+(* The current document with the formats replaced. *)
+Definition doc_formats (ls : loop_state) (fm : FormatMap) : undo_entry :=
+  {| ue_sheet := ls_sheet ls;
+     ue_edit_buf := ls_edit_buf ls;
+     ue_parse_errs := ls_parse_errs ls;
+     ue_formats := fm;
+     ue_charts := ls_charts ls;
+     ue_merges := ls_merges ls;
+     ue_validation := ls_validation ls;
+     ue_col_widths := ls_col_widths ls;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_desc := "" |}.
+
 (* The current document with the column widths replaced. *)
 Definition doc_widths (ls : loop_state) (ws : list (int * Z)) : undo_entry :=
   {| ue_sheet := ls_sheet ls;

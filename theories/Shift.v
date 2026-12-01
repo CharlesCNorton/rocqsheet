@@ -124,6 +124,116 @@ Fixpoint shift_refs (dc dr : int) (e : Expr) : Expr :=
   | EToDate a => EToDate (shift_refs dc dr a)
   end.
 
+(* [e] with [f] applied to every reference, each corner of a range
+   separately. *)
+Fixpoint map_refs (f : CellRef -> CellRef) (e : Expr) : Expr :=
+  match e with
+  | EInt n => EInt n
+  | ERef r => ERef (f r)
+  | EAdd a b => EAdd (map_refs f a) (map_refs f b)
+  | ESub a b => ESub (map_refs f a) (map_refs f b)
+  | EMul a b => EMul (map_refs f a) (map_refs f b)
+  | EDiv a b => EDiv (map_refs f a) (map_refs f b)
+  | EEq a b => EEq (map_refs f a) (map_refs f b)
+  | ELt a b => ELt (map_refs f a) (map_refs f b)
+  | EGt a b => EGt (map_refs f a) (map_refs f b)
+  | EIf c t e => EIf (map_refs f c) (map_refs f t) (map_refs f e)
+  | EMod a b => EMod (map_refs f a) (map_refs f b)
+  | EPow a b => EPow (map_refs f a) (map_refs f b)
+  | ENot a => ENot (map_refs f a)
+  | EAnd a b => EAnd (map_refs f a) (map_refs f b)
+  | EOr a b => EOr (map_refs f a) (map_refs f b)
+  | ESum tl br => ESum (f tl) (f br)
+  | EAvg tl br => EAvg (f tl) (f br)
+  | ECount tl br => ECount (f tl) (f br)
+  | EIfErr a fb => EIfErr (map_refs f a) (map_refs f fb)
+  | EFloat x => EFloat x
+  | EFAdd a b => EFAdd (map_refs f a) (map_refs f b)
+  | EFSub a b => EFSub (map_refs f a) (map_refs f b)
+  | EFMul a b => EFMul (map_refs f a) (map_refs f b)
+  | EFDiv a b => EFDiv (map_refs f a) (map_refs f b)
+  | EStr s => EStr s
+  | EConcat a b => EConcat (map_refs f a) (map_refs f b)
+  | ELen a => ELen (map_refs f a)
+  | ESubstr a b c => ESubstr (map_refs f a) (map_refs f b) (map_refs f c)
+  | EBool b => EBool b
+  | EBNot a => EBNot (map_refs f a)
+  | EBAnd a b => EBAnd (map_refs f a) (map_refs f b)
+  | EBOr a b => EBOr (map_refs f a) (map_refs f b)
+  | EMin tl br => EMin (f tl) (f br)
+  | EMax tl br => EMax (f tl) (f br)
+  | ECountN tl br => ECountN (f tl) (f br)
+  | ECountA tl br => ECountA (f tl) (f br)
+  | ESumIf tl br op lit sumtl => ESumIf (f tl) (f br) op lit (f sumtl)
+  | ECountIf tl br op lit => ECountIf (f tl) (f br) op lit
+  | EAvgIf tl br op lit sumtl => EAvgIf (f tl) (f br) op lit (f sumtl)
+  | EVarSamp tl br => EVarSamp (f tl) (f br)
+  | EVarPop tl br => EVarPop (f tl) (f br)
+  | EStdevSamp tl br => EStdevSamp (f tl) (f br)
+  | EStdevPop tl br => EStdevPop (f tl) (f br)
+  | EUpper a => EUpper (map_refs f a)
+  | ELower a => ELower (map_refs f a)
+  | ETrim a => ETrim (map_refs f a)
+  | EFind a b => EFind (map_refs f a) (map_refs f b)
+  | EReplaceS a b c d =>
+    EReplaceS (map_refs f a) (map_refs f b) (map_refs f c) (map_refs f d)
+  | EMedian tl br => EMedian (f tl) (f br)
+  | EModeV tl br => EModeV (f tl) (f br)
+  | ERank x tl br => ERank (map_refs f x) (f tl) (f br)
+  | EPercentile x tl br => EPercentile (map_refs f x) (f tl) (f br)
+  | ENpvZ x tl br => ENpvZ (map_refs f x) (f tl) (f br)
+  | EVLookup x tl br i => EVLookup (map_refs f x) (f tl) (f br) (map_refs f i)
+  | EHLookup x tl br i => EHLookup (map_refs f x) (f tl) (f br) (map_refs f i)
+  | EMatchV x tl br => EMatchV (map_refs f x) (f tl) (f br)
+  | EIndex tl br a b => EIndex (f tl) (f br) (map_refs f a) (map_refs f b)
+  | EDate3 a b c => EDate3 (map_refs f a) (map_refs f b) (map_refs f c)
+  | EWeekdayF a => EWeekdayF (map_refs f a)
+  | EEdateF a b => EEdateF (map_refs f a) (map_refs f b)
+  | EEomonthF a b => EEomonthF (map_refs f a) (map_refs f b)
+  | EDatedif a b c => EDatedif (map_refs f a) (map_refs f b) (map_refs f c)
+  | EVLookupA x tl br i =>
+    EVLookupA (map_refs f x) (f tl) (f br) (map_refs f i)
+  | EHLookupA x tl br i =>
+    EHLookupA (map_refs f x) (f tl) (f br) (map_refs f i)
+  | EMatchA x tl br => EMatchA (map_refs f x) (f tl) (f br)
+  | ETodayF => ETodayF
+  | ENowF => ENowF
+  | ERand => ERand
+  | ERandK k lo hi => ERandK k (map_refs f lo) (map_refs f hi)
+  | EToInt a => EToInt (map_refs f a)
+  | EToFloat a => EToFloat (map_refs f a)
+  | EToStr a => EToStr (map_refs f a)
+  | EToBool a => EToBool (map_refs f a)
+  | EToDate a => EToDate (map_refs f a)
+  end.
+
+(* [r] moved [dc] columns and [dr] rows, where an offset below zero is
+   the int63 that wraps to it; a reference the move takes off the grid
+   becomes #REF!, and an invalid reference stays as it is.  The
+   coordinates come from [cell_col_of] and [cell_row_of], since the
+   extraction qualifies the [CellRef] projections with the kernel's
+   module name, which C++ reads as a base class. *)
+Definition offset_ref (dc dr : int) (r : CellRef) : CellRef :=
+  if negb (valid_ref r) then r
+  else
+    let r' := mkRef (PrimInt63.add (cell_col_of r) dc)
+                    (PrimInt63.add (cell_row_of r) dr) in
+    if valid_ref r' then r' else ref_invalid.
+
+(* A formula copied [dc] columns and [dr] rows away: its references
+   move with it. *)
+Definition offset_refs (dc dr : int) (e : Expr) : Expr :=
+  map_refs (offset_ref dc dr) e.
+
+Theorem offset_refs_moves_smoke :
+  offset_refs 0 2 (EAdd (ERef (mkRef 1 3)) (ESum (mkRef 0 0) (mkRef 0 4)))
+  = EAdd (ERef (mkRef 1 5)) (ESum (mkRef 0 2) (mkRef 0 6)).
+Proof. vm_compute. reflexivity. Qed.
+
+Theorem offset_refs_off_grid_is_ref_invalid_smoke :
+  offset_refs 0 (PrimInt63.sub 0 3) (ERef (mkRef 1 1)) = ERef ref_invalid.
+Proof. vm_compute. reflexivity. Qed.
+
 Theorem shift_ref_zero : forall r, shift_ref 0 0 r = r.
 Proof.
   intros [c rw]. unfold shift_ref. simpl.

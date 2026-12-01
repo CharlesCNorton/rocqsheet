@@ -25,6 +25,17 @@ Record CellFormat : Type := mkFormat
 Definition default_format : CellFormat :=
   mkFormat false 0%Z false AlignLeft NFInteger.
 
+(* Whether [f] is the default format, which needs no entry. *)
+Definition format_is_default (f : CellFormat) : bool :=
+  andb (andb (negb (fmt_bold f)) (Z.eqb (fmt_color_rgb f) 0%Z))
+       (andb (negb (fmt_border f))
+             (andb (match fmt_align f with AlignLeft => true | _ => false end)
+                   (match fmt_number f with NFInteger => true | _ => false end))).
+
+(* [f] with bold set to [b]. *)
+Definition with_bold (f : CellFormat) (b : bool) : CellFormat :=
+  mkFormat b (fmt_color_rgb f) (fmt_border f) (fmt_align f) (fmt_number f).
+
 Definition FormatMap : Type := list (CellRef * CellFormat).
 
 Fixpoint lookup_format (fm : FormatMap) (r : CellRef) : CellFormat :=

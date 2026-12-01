@@ -1313,6 +1313,50 @@ void test_range_selection() {
             rect->second.ref_row == 199);
 }
 
+// Clearing, filling, sorting and bolding the selected range.
+void test_range_ops() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "3");
+  ls = Edit::commit_to(ls, S::CellRef{0, 1}, "1");
+  ls = Edit::commit_to(ls, S::CellRef{0, 2}, "2");
+  ls = Edit::commit_to(ls, S::CellRef{1, 0}, "=A1*10");
+  ls = Edit::commit_to(ls, S::CellRef{1, 1}, "=A2*10");
+  ls = Edit::commit_to(ls, S::CellRef{1, 2}, "=A3*10");
+  auto sel = [](auto l, int64_t c0, int64_t r0, int64_t c1, int64_t r1) {
+    return State::extend_selection(
+        State::select_cell(std::move(l), S::CellRef{c0, r0}),
+        S::CellRef{c1, r1});
+  };
+  auto asc = RangeOps::do_sort(false, sel(ls, 0, 0, 1, 2));
+  check("range/sort ascending",
+        src_at(asc, 0, 0) == "1" && src_at(asc, 0, 1) == "2" &&
+            src_at(asc, 0, 2) == "3");
+  check("range/sort moves formulas",
+        src_at(asc, 1, 0) == "=A1*10" &&
+            as_int(S::eval_cell(S::DEFAULT_FUEL, asc.ls_sheet,
+                                S::CellRef{1, 2})) == 30);
+  auto desc = RangeOps::do_sort(true, sel(ls, 0, 0, 1, 2));
+  check("range/sort descending",
+        src_at(desc, 0, 0) == "3" && src_at(desc, 0, 2) == "1");
+  auto down = RangeOps::do_fill_down(sel(ls, 1, 0, 1, 4));
+  check("range/fill down", src_at(down, 1, 4) == "=A5*10");
+  auto right = RangeOps::do_fill_right(sel(ls, 0, 0, 2, 0));
+  check("range/fill right",
+        src_at(right, 1, 0) == "3" && src_at(right, 2, 0) == "3");
+  auto cleared = RangeOps::do_clear_selection(sel(ls, 0, 0, 1, 1));
+  check("range/clear",
+        src_at(cleared, 0, 0) == "" && src_at(cleared, 1, 1) == "" &&
+            src_at(cleared, 0, 2) == "2");
+  check("range/clear undo", src_at(Edit::do_undo(cleared), 0, 0) == "3");
+  auto bold = RangeOps::do_toggle_bold(sel(ls, 0, 0, 1, 1));
+  check("range/bold",
+        Formatting::lookup_format(bold.ls_formats, S::CellRef{1, 1}).fmt_bold &&
+            !Formatting::lookup_format(bold.ls_formats, S::CellRef{1, 2}).fmt_bold);
+  auto plain = RangeOps::do_toggle_bold(bold);
+  check("range/bold off",
+        !Formatting::lookup_format(plain.ls_formats, S::CellRef{0, 0}).fmt_bold);
+}
+
 }  // namespace
 
 int main() {
@@ -1352,6 +1396,7 @@ int main() {
   test_save_load_round_trip();
   test_exports();
   test_range_selection();
+  test_range_ops();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);
