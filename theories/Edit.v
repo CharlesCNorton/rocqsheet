@@ -21,6 +21,7 @@ From Rocqsheet Require Import Sorting.
 From Rocqsheet Require Import Shift.
 From Rocqsheet Require Import Validation.
 From Rocqsheet Require Import Comments.
+From Rocqsheet Require Import Conditional.
 From Rocqsheet Require Import State.
 Import ListNotations.
 Import Rocqsheet.
@@ -68,6 +69,7 @@ Definition restore (ls : loop_state) (d : undo_entry)
      ls_dirty := true;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ue_cond d;
      ls_notice := ls_notice ls;
      ls_rev := Z.add (ls_rev ls) 1 |}.
 
@@ -109,6 +111,7 @@ Definition doc_cells (ls : loop_state) (s : Sheet)
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
      ue_comments := ls_comments ls;
+     ue_cond := ls_cond ls;
      ue_desc := "" |}.
 
 (* The current document with the merge regions replaced. *)
@@ -123,6 +126,7 @@ Definition doc_merges (ls : loop_state) (ms : MergeList) : undo_entry :=
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
      ue_comments := ls_comments ls;
+     ue_cond := ls_cond ls;
      ue_desc := "" |}.
 
 (* The current document with the charts replaced. *)
@@ -137,6 +141,7 @@ Definition doc_charts (ls : loop_state) (cs : list Chart) : undo_entry :=
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
      ue_comments := ls_comments ls;
+     ue_cond := ls_cond ls;
      ue_desc := "" |}.
 
 (* The current document with the validation rules replaced. *)
@@ -152,6 +157,7 @@ Definition doc_validation (ls : loop_state) (vm : ValidationMap)
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
      ue_comments := ls_comments ls;
+     ue_cond := ls_cond ls;
      ue_desc := "" |}.
 
 (* The current document with the formats replaced. *)
@@ -166,6 +172,7 @@ Definition doc_formats (ls : loop_state) (fm : FormatMap) : undo_entry :=
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
      ue_comments := ls_comments ls;
+     ue_cond := ls_cond ls;
      ue_desc := "" |}.
 
 (* The current document with the column widths replaced. *)
@@ -180,6 +187,7 @@ Definition doc_widths (ls : loop_state) (ws : list (int * Z)) : undo_entry :=
      ue_col_widths := ws;
      ue_named_ranges := ls_named_ranges ls;
      ue_comments := ls_comments ls;
+     ue_cond := ls_cond ls;
      ue_desc := "" |}.
 
 (* ----- Commit ------------------------------------------------------ *)
@@ -385,6 +393,7 @@ Definition switch_to_sheet (ls : loop_state) (new_idx : int) : loop_state :=
        ls_dirty := ls_dirty ls;
        ls_path := ls_path ls;
        ls_protected := ls_protected ls;
+       ls_cond := ls_cond ls;
        ls_notice := ls_notice ls;
        ls_rev := Z.add (ls_rev ls) 1 |}.
 
@@ -402,6 +411,7 @@ Definition doc_comments (ls : loop_state) (cm : CommentMap) : undo_entry :=
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
      ue_comments := cm;
+     ue_cond := ls_cond ls;
      ue_desc := "" |}.
 
 (* A comment by [author] at [time] added to the active cell's thread,
@@ -426,6 +436,52 @@ Definition do_delete_comments (ls : loop_state) : loop_state :=
            (doc_comments ls (remove_thread (ls_comments ls) r))
     else ls
   end.
+
+(* ----- Conditional formatting --------------------------------------- *)
+
+(* The current document with the conditional formatting rules
+   replaced. *)
+Definition doc_cond (ls : loop_state) (cs : list CondRule) : undo_entry :=
+  {| ue_sheet := ls_sheet ls;
+     ue_edit_buf := ls_edit_buf ls;
+     ue_parse_errs := ls_parse_errs ls;
+     ue_formats := ls_formats ls;
+     ue_charts := ls_charts ls;
+     ue_merges := ls_merges ls;
+     ue_validation := ls_validation ls;
+     ue_col_widths := ls_col_widths ls;
+     ue_named_ranges := ls_named_ranges ls;
+     ue_comments := ls_comments ls;
+     ue_cond := cs;
+     ue_desc := "" |}.
+
+Definition range_notice : PrimString.string :=
+  "Give the range as two cells around a colon, such as A1:D1, or as one cell.".
+
+(* A rule of the active sheet over the range written [range]: cells
+   whose value meets operator [op] (numbered as [cond_op_of_z] reads
+   it) against [value] take the text colour [color] and the fill
+   [fill], each 0xRRGGBB or 0 for none, and bold when [bold].  It goes
+   after the sheet's other rules, as one undo step; a range that names
+   no range leaves the workbook alone with a notice. *)
+Definition do_add_cond (ls : loop_state) (range : PrimString.string) (op : Z)
+    (value : PrimString.string) (color fill : Z) (bold : bool) : loop_state :=
+  match parse_range_text range with
+  | Some (tl, br) =>
+    commit_meta ls "conditional format"
+      (doc_cond ls (ls_cond ls ++
+                    [mkCondRule (ls_active ls) tl br (cond_op_of_z op) value
+                       color fill bold]))
+  | None => with_notice ls range_notice
+  end.
+
+(* The active sheet's rule [n], counting from 0, removed as one undo
+   step; a number past its rules changes nothing. *)
+Definition do_delete_cond (ls : loop_state) (n : nat) : loop_state :=
+  if Nat.ltb n (List.length (rules_of_sheet (ls_cond ls) (ls_active ls)))
+  then commit_meta ls "delete conditional format"
+         (doc_cond ls (drop_sheet_rule (ls_cond ls) (ls_active ls) n))
+  else ls.
 
 (* ----- Charts ------------------------------------------------------ *)
 
@@ -484,6 +540,16 @@ Fixpoint moved_sheets (xs : list (int * Sheet)) (from to : int)
   | (k, s) :: rest => (move_index from to k, s) :: moved_sheets rest from to
   end.
 
+(* The conditional formatting rules following their sheets' move. *)
+Fixpoint move_cond_sheets (from to : int) (cs : list CondRule)
+  : list CondRule :=
+  match cs with
+  | nil => nil
+  | c :: rest =>
+    rule_on_sheet (move_index from to (cr_sheet c)) c
+      :: move_cond_sheets from to rest
+  end.
+
 (* Move sheet [from], its cells and its name, to place [to], the sheets
    between shifting over one place.  The active sheet stays active
    wherever it lands, with its selection and undo history.  A place
@@ -522,6 +588,7 @@ Definition do_move_sheet (ls : loop_state) (from to : int) : loop_state :=
        ls_dirty := true;
        ls_path := ls_path ls;
        ls_protected := map (move_index from to) (ls_protected ls);
+       ls_cond := move_cond_sheets from to (ls_cond ls);
        ls_notice := ls_notice ls;
        ls_rev := ls_rev ls |}.
 
@@ -618,6 +685,21 @@ Fixpoint ge_map_charts (ge : grid_edit) (cs : list Chart) : list Chart :=
     end
   end.
 
+(* The conditional formatting rules of sheet [k] move with a row or
+   column edit there, and a rule whose range is deleted goes. *)
+Fixpoint ge_map_conds (ge : grid_edit) (k : int) (cs : list CondRule)
+  : list CondRule :=
+  match cs with
+  | nil => nil
+  | c :: rest =>
+    if PrimInt63.eqb (cr_sheet c) k then
+      match ge_map_range ge (cr_tl c) (cr_br c) with
+      | Some (tl, br) => rule_over tl br c :: ge_map_conds ge k rest
+      | None => ge_map_conds ge k rest
+      end
+    else c :: ge_map_conds ge k rest
+  end.
+
 Fixpoint ge_map_widths_aux (ge : grid_edit) (ws : list (int * Z))
   : list (int * Z) :=
   match ws with
@@ -654,6 +736,7 @@ Definition apply_grid_edit (ls : loop_state) (ge : grid_edit)
        ue_col_widths := ge_map_widths ge (ls_col_widths ls);
        ue_named_ranges := ge_map_names ge (ls_named_ranges ls);
        ue_comments := ge_map_keyed ge (ls_comments ls);
+       ue_cond := ge_map_conds ge (ls_active ls) (ls_cond ls);
        ue_desc := "" |}.
 
 Definition do_insert_row (ls : loop_state) : loop_state :=
@@ -756,6 +839,7 @@ Definition do_swap_with_next_row (ls : loop_state) : loop_state :=
            ue_col_widths := ls_col_widths ls;
            ue_named_ranges := ls_named_ranges ls;
            ue_comments := ls_comments ls;
+           ue_cond := ls_cond ls;
            ue_desc := "" |}
   end.
 
@@ -890,6 +974,7 @@ Definition set_freeze (ls : loop_state) (fz : int * int) : loop_state :=
      ls_dirty := true;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -939,5 +1024,6 @@ Definition do_reseed (ls : loop_state) : loop_state :=
      ls_dirty := true;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.

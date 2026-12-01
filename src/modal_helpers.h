@@ -475,6 +475,103 @@ format_cells() {
   return {done, {f.bold, {colour, {f.border, {f.align, {f.kind, f.digits}}}}}};
 }
 
+// The Conditional Formatting dialog's fields for a new rule.
+struct CondFields {
+  char range[64] = "";
+  int op = 0;
+  char value[128] = "";
+  bool coloured = true;
+  float colour[3] = {0.75f, 0.0f, 0.0f};
+  bool filled = false;
+  float fill[3] = {1.0f, 0.88f, 0.5f};
+  bool bold = false;
+};
+inline CondFields g_cond;
+
+using CondRuleFields =
+    std::pair<std::string,
+              std::pair<int64_t, std::pair<std::string,
+                                           std::pair<int64_t, std::pair<int64_t, bool>>>>>;
+
+// 0xRRGGBB of a colour edit's channels; a colour that packs to 0, which
+// means none, is taken as 0x010101.
+inline int64_t pack_rgb(const float c[3]) {
+  auto channel = [](float v) {
+    return static_cast<int64_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+  };
+  const int64_t rgb = (channel(c[0]) << 16) | (channel(c[1]) << 8) | channel(c[2]);
+  return rgb == 0 ? 0x010101 : rgb;
+}
+
+// The Conditional Formatting dialog over the active sheet's rules, one
+// description per line of [rules], each with a Delete button, and the
+// fields of a new rule: its range, starting as the text the dialog was
+// opened with, a comparison and its operand, a text colour, a fill and
+// bold.  (1, rule) on the frame Add Rule is clicked or Enter pressed,
+// the comparison numbered >, >=, <, <=, =, <>, contains from 0 and a
+// colour left unticked 0; (2 + k, _) on the frame rule k's Delete is
+// clicked; (0, _) otherwise.
+inline std::pair<int64_t, CondRuleFields> cond_editor(const std::string& rules) {
+  const char* id = "Conditional Formatting";
+  std::pair<int64_t, CondRuleFields> out{0, {}};
+  CondFields& f = g_cond;
+  if (consume_pending(id)) {
+    std::snprintf(f.range, sizeof f.range, "%s", g_pending_text.c_str());
+    g_pending_text.clear();
+  }
+  if (ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::TextUnformatted("Rules of this sheet, the first a cell meets styling it:");
+    int k = 0;
+    size_t start = 0;
+    while (start < rules.size()) {
+      size_t end = rules.find('\n', start);
+      if (end == std::string::npos) end = rules.size();
+      const std::string line = rules.substr(start, end - start);
+      ImGui::PushID(k);
+      if (button("Delete", 70)) out.first = 2 + k;
+      ImGui::SameLine();
+      ImGui::TextUnformatted(line.c_str());
+      ImGui::PopID();
+      ++k;
+      start = end + 1;
+    }
+    if (k == 0) ImGui::TextDisabled("(none)");
+    ImGui::Separator();
+    static const char* const ops[] = {">", ">=", "<", "<=", "=", "<>", "contains"};
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
+    ImGui::InputText("Range", f.range, sizeof f.range);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
+    ImGui::Combo("##op", &f.op, ops, 7);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
+    bool add = ImGui::InputText("Value", f.value, sizeof f.value,
+                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::Checkbox("Text colour", &f.coloured);
+    ImGui::SameLine();
+    ImGui::ColorEdit3("##text", f.colour, ImGuiColorEditFlags_NoInputs);
+    ImGui::SameLine();
+    ImGui::Checkbox("Fill", &f.filled);
+    ImGui::SameLine();
+    ImGui::ColorEdit3("##fill", f.fill, ImGuiColorEditFlags_NoInputs);
+    ImGui::SameLine();
+    ImGui::Checkbox("Bold", &f.bold);
+    ImGui::Separator();
+    add = add || (!ImGui::GetIO().WantTextInput &&
+                  ImGui::IsKeyPressed(ImGuiKey_Enter, false));
+    if (button("Add Rule", 120) || add) {
+      out.first = 1;
+      out.second = {f.range,
+                    {f.op, {f.value, {f.coloured ? pack_rgb(f.colour) : 0,
+                                      {f.filled ? pack_rgb(f.fill) : 0, f.bold}}}}};
+    }
+    ImGui::SameLine();
+    if (button("Close", 120) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+  return out;
+}
+
 // A notice: the text the popup [id] was armed with and an OK button.
 inline void notice(const std::string& id) {
   static std::string text;

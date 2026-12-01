@@ -107,6 +107,16 @@ Definition edit_menu (ls : loop_state) : itree imguiE loop_state :=
   let ls_m3 := cond_apply fr_clicked do_fill_right ls_m2 in
   ff_clicked <- imgui_menu_item "Format Cells... (Ctrl+1)" has_sel ;;
   (if ff_clicked then open_format_cells ls_m3 else Ret tt) ;;
+  (* The active sheet's conditional formatting rules, a new rule's
+     range starting as the selection. *)
+  cf_clicked <- imgui_menu_item "Conditional Formatting..." true ;;
+  (if cf_clicked
+   then modal_open_with "Conditional Formatting"
+          (match selection_rect ls_m3 with
+           | Some (tl, br) => range_label tl br
+           | None => ""
+           end)
+   else Ret tt) ;;
   pf_clicked <- imgui_menu_item "Paint Format From Active Cell" has_sel ;;
   let ls_m4 := cond_apply pf_clicked do_paint_format ls_m3 in
   b_clicked <- imgui_menu_item "Bold (Ctrl+B)" has_sel ;;

@@ -2068,6 +2068,85 @@ void test_protection() {
                            src_at(Edit::commit_to(off, b1, "9"), 1, 0) == "9");
 }
 
+// A conditional formatting rule styles the cells of its range on its
+// own sheet whose value meets its condition, numbers as numbers and
+// text in either case, the first rule met winning; rules move with an
+// inserted row, survive a save and load, go with Delete and come back
+// with undo, reach the HTML export, and are added from the dialog.
+void test_conditional_formats() {
+  auto ls = empty_book();
+  ls = Edit::commit_to(ls, S::CellRef{0, 0}, "150");
+  ls = Edit::commit_to(ls, S::CellRef{0, 1}, "50");
+  ls = Edit::commit_to(ls, S::CellRef{0, 2}, "Overdue");
+  ls = Edit::commit_to(ls, S::CellRef{0, 3}, "=A1/0");
+  ls = Edit::commit_to(ls, S::CellRef{0, 5}, "1.5");
+  ls = Edit::do_add_cond(ls, "A1:A6", 0, "100", 0xC00000, 0, true);
+  ls = Edit::do_add_cond(ls, "A1:A6", 6, " DUE ", 0, 0xFFE080, false);
+  ls = Edit::do_add_cond(ls, "A6", 1, "1.5", 0x0000FF, 0, false);
+  auto style = [](const loop_state& l, int64_t r) {
+    return State::cell_style_at(l, S::CellRef{0, r}, Render::shown_at(l, 0, r), 0,
+                                false);
+  };
+  check("cond/number above",
+        style(ls, 0).st_color == 0xC00000 && style(ls, 0).st_bold);
+  check("cond/number below", style(ls, 1).st_color == 0 && !style(ls, 1).st_bold &&
+                                 style(ls, 1).st_fill == 0);
+  check("cond/text contains",
+        style(ls, 2).st_fill == 0xFFE080 && style(ls, 2).st_color == 0);
+  check("cond/error and empty meet nothing",
+        style(ls, 3).st_color == 0 && style(ls, 3).st_fill == 0 &&
+            style(ls, 4).st_color == 0);
+  check("cond/float at least", style(ls, 5).st_color == 0x0000FF);
+  check("cond/own sheet only",
+        State::cell_style_at(Edit::switch_to_sheet(ls, 2), S::CellRef{0, 0}, "150", 0,
+                             false)
+                .st_color == 0);
+  const std::string listed =
+      "A1:A6 > 100, text #c00000, bold\nA1:A6 contains  DUE , fill #ffe080\n"
+      "A6:A6 >= 1.5, text #0000ff";
+  check("cond/listed",
+        Html::rules_text(Conditional::rules_of_sheet(ls.ls_cond, 0)) == listed);
+  const auto moved = Edit::do_insert_row(State::select_cell(ls, S::CellRef{0, 0}));
+  check("cond/moves with a row", style(moved, 1).st_color == 0xC00000 &&
+                                     style(moved, 0).st_color == 0);
+  const auto back = SaveLoad::load_text(State::initial_loop_state,
+                                        SaveLoad::build_save_string(ls), "t.txt");
+  check("cond/saved",
+        Html::rules_text(Conditional::rules_of_sheet(back.ls_cond, 0)) == listed);
+  const auto del = Edit::do_delete_cond(ls, 0);
+  check("cond/delete", style(del, 0).st_color == 0 && style(del, 2).st_fill == 0xFFE080);
+  check("cond/undo", style(Edit::do_undo(del), 0).st_color == 0xC00000);
+  check("cond/bad range",
+        !Edit::do_add_cond(ls, "nowhere", 0, "1", 1, 0, false).ls_notice.empty());
+  check("cond/html", Html::to_html(ls).find("background-color:#ffe080;") !=
+                         std::string::npos);
+
+  begin_widget_context();
+  ImGuiIO& io = ImGui::GetIO();
+  modal_helpers::open_with("Conditional Formatting", "B2:B9");
+  std::pair<int64_t, modal_helpers::CondRuleFields> got{0, {}};
+  bool open = false;
+  for (int f = 0; f < 6; ++f) {
+    if (f == 2) {
+      std::snprintf(modal_helpers::g_cond.value, sizeof modal_helpers::g_cond.value,
+                    "%s", "7");
+      modal_helpers::g_cond.op = 4;
+    }
+    if (f == 3) io.AddKeyEvent(ImGuiKey_Enter, true);
+    if (f == 4) io.AddKeyEvent(ImGuiKey_Enter, false);
+    widget_frame([&] {
+      const auto r = modal_helpers::cond_editor("A1:A6 > 100");
+      if (r.first != 0) got = r;
+      open = open || ImGui::IsPopupOpen("Conditional Formatting");
+    });
+  }
+  check("cond/dialog opens", open);
+  check("cond/dialog adds",
+        got.first == 1 && got.second.first == "B2:B9" &&
+            got.second.second.first == 4 && got.second.second.second.first == "7");
+  ImGui::DestroyContext();
+}
+
 // The opener the link tests put in place of the system's: it records
 // the URL it is given.
 std::string g_opened;
@@ -2322,6 +2401,7 @@ int main() {
   test_format_cells();
   test_links();
   test_protection();
+  test_conditional_formats();
 
   std::printf("\n=== torture_test summary ===\n");
   std::printf("PASS: %d\n", passes);

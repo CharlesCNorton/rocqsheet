@@ -384,6 +384,13 @@ inline ImVec2 g_last_text_min{0, 0};
 inline ImVec2 g_last_text_max{0, 0};
 inline ImU32 g_last_text_col = 0;
 
+// The background of the grid cell being drawn, filled with 0xRRGGBB.
+inline void cell_fill(int64_t rgb) {
+  const uint32_t v = static_cast<uint32_t>(rgb);
+  ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg,
+                         IM_COL32((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF, 255));
+}
+
 // A small red triangle in the top-right corner of the grid cell drawn
 // last: the mark of a cell with comments.
 inline void comment_mark() {

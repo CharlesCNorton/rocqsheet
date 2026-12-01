@@ -452,6 +452,7 @@ Definition do_sort (desc : bool) (ls : loop_state) : loop_state :=
            ue_col_widths := ls_col_widths ls;
            ue_named_ranges := ls_named_ranges ls;
            ue_comments := remap_keyed move (ls_comments ls);
+           ue_cond := ls_cond ls;
            ue_desc := "" |}
   | _, _ => ls
   end.

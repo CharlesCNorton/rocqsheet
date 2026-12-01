@@ -27,6 +27,7 @@ From Rocqsheet Require Import Edit.
 From Rocqsheet Require Import Functions.
 From Rocqsheet Require Import GoalSeek.
 From Rocqsheet Require Import Comments.
+From Rocqsheet Require Import Conditional.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -396,6 +397,33 @@ Fixpoint save_all_comments (cm : CommentMap) : PrimString.string :=
     PrimString.cat (save_thread r (entries t)) (save_all_comments rest)
   end.
 
+(* Q=sheet,tl_col,tl_row,br_col,br_row,op,color,fill,bold,value: a
+   conditional formatting rule, written in rule order, the operand
+   escaped as N= lines are. *)
+Definition save_cond_line (c : CondRule) : PrimString.string :=
+  PrimString.cat "Q=" (
+  PrimString.cat (string_of_z (Uint63.to_Z (cr_sheet c))) (
+  PrimString.cat comma (
+  PrimString.cat (coord_text (cr_tl c)) (
+  PrimString.cat comma (
+  PrimString.cat (coord_text (cr_br c)) (
+  PrimString.cat comma (
+  PrimString.cat (string_of_z (z_of_cond_op (cr_op c))) (
+  PrimString.cat comma (
+  PrimString.cat (string_of_z (cr_color c)) (
+  PrimString.cat comma (
+  PrimString.cat (string_of_z (cr_fill c)) (
+  PrimString.cat comma (
+  PrimString.cat (save_bool_token (cr_bold c)) (
+  PrimString.cat comma (
+  PrimString.cat (escape_line (cr_value c)) newline_str))))))))))))))).
+
+Fixpoint save_all_conds (cs : list CondRule) : PrimString.string :=
+  match cs with
+  | nil => ""
+  | c :: rest => PrimString.cat (save_cond_line c) (save_all_conds rest)
+  end.
+
 (* Charts are kept newest first and written oldest first, so a load,
    which adds each to the front, rebuilds the same list. *)
 Fixpoint save_all_charts_aux (cs : list Chart) : PrimString.string :=
@@ -435,9 +463,10 @@ Definition build_save_string (ls : loop_state) : PrimString.string :=
   PrimString.cat (save_all_merges_aux (ls_merges ls)) (
   PrimString.cat (save_all_charts_aux (ls_charts ls)) (
   PrimString.cat (save_all_comments (ls_comments ls)) (
+  PrimString.cat (save_all_conds (ls_cond ls)) (
   PrimString.cat (save_other_sheets_aux ls 0 16 "") (
   PrimString.cat (save_sheet_block ls (ls_active ls) (ls_sheet ls))
-                 (save_all_overlay_aux (ls_edit_buf ls) "")))))))))))))))).
+                 (save_all_overlay_aux (ls_edit_buf ls) ""))))))))))))))))).
 
 (* ----- Load -------------------------------------------------------- *)
 
@@ -587,6 +616,7 @@ Definition with_tables (ls : loop_state) (fm : FormatMap) (cs : list Chart)
        ue_col_widths := ws;
        ue_named_ranges := ls_named_ranges ls;
        ue_comments := ls_comments ls;
+       ue_cond := ls_cond ls;
        ue_desc := "" |}
     (ls_undo ls) (ls_redo ls).
 
@@ -622,6 +652,7 @@ Definition with_seed (ls : loop_state) (seed : Z) : loop_state :=
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -777,6 +808,54 @@ Definition load_comment_line (ls : loop_state) (ln : PrimString.string)
       else ls
     end
   end end end.
+
+(* [ls] with the conditional formatting rules replaced, outside the
+   undo history. *)
+Definition set_conds (ls : loop_state) (cs : list CondRule) : loop_state :=
+  restore ls (doc_cond ls cs) (ls_undo ls) (ls_redo ls).
+
+(* Q=sheet,tl_col,tl_row,br_col,br_row,op,color,fill,bold,value: a rule
+   added after the rules loaded before it.  The loader has unescaped
+   the line already. *)
+Definition load_cond_line (ls : loop_state) (ln : PrimString.string)
+  : loop_state :=
+  let len := PrimString.length ln in
+  let fuel := S (nat_of_int len) in
+  match parse_uint_field ln len 2 44 fuel with
+  | None => ls
+  | Some (sh, p1) =>
+  match parse_uint_field ln len p1 44 fuel with
+  | None => ls
+  | Some (tlc, p2) =>
+  match parse_uint_field ln len p2 44 fuel with
+  | None => ls
+  | Some (tlr, p3) =>
+  match parse_uint_field ln len p3 44 fuel with
+  | None => ls
+  | Some (brc, p4) =>
+  match parse_uint_field ln len p4 44 fuel with
+  | None => ls
+  | Some (brr, p5) =>
+  match parse_uint_field ln len p5 44 fuel with
+  | None => ls
+  | Some (op, p6) =>
+  match parse_uint_field ln len p6 44 fuel with
+  | None => ls
+  | Some (color, p7) =>
+  match parse_uint_field ln len p7 44 fuel with
+  | None => ls
+  | Some (fill, p8) =>
+  match parse_uint_field ln len p8 44 fuel with
+  | None => ls
+  | Some (bold, p9) =>
+    if andb (Z.ltb sh 16) (andb (in_grid tlc tlr) (in_grid brc brr)) then
+      set_conds ls
+        (ls_cond ls ++
+         [mkCondRule (Uint63.of_Z sh) (ref_of_z tlc tlr) (ref_of_z brc brr)
+            (cond_op_of_z op) (PrimString.sub ln p9 (PrimInt63.sub len p9))
+            color fill (negb (Z.eqb bold 0%Z))])
+    else ls
+  end end end end end end end end end.
 
 (* T=title, U=x-axis label, Y=y-axis label of the chart loaded last.
    The loader has unescaped the line already. *)
@@ -948,6 +1027,7 @@ Definition load_directive (ls : loop_state) (c : int) (ln : PrimString.string)
   else if PrimInt63.eqb c 89 then load_chart_text_line ls ln 2
   else if PrimInt63.eqb c 75 then load_comment_line ls ln
   else if PrimInt63.eqb c 80 then load_protect_line ls ln
+  else if PrimInt63.eqb c 81 then load_cond_line ls ln
   else ls.
 
 (* A cell line "col,row,text".  Text that makes a cell is written to
@@ -1065,6 +1145,7 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
        ls_dirty := false;
        ls_path := path;
        ls_protected := nil;
+       ls_cond := nil;
        ls_notice := "";
        ls_rev := ls_rev ls |} in
   let l := ld_ls (load_run (mkLoad 1%Z false fresh) content) in
@@ -1095,6 +1176,7 @@ Definition load_text (ls : loop_state) (content path : PrimString.string)
      ls_dirty := false;
      ls_path := path;
      ls_protected := ls_protected l;
+     ls_cond := ls_cond l;
      ls_notice := "";
      ls_rev := Z.add (ls_rev ls) 1 |}.
 
@@ -1296,6 +1378,21 @@ Definition active_thread_text (ls : loop_state) : PrimString.string :=
   | None => ""
   end.
 
+(* What the Conditional Formatting dialog asked for: on action 1 the
+   rule its fields describe added, on action 2 + k the active sheet's
+   rule k deleted. *)
+Definition apply_cond_action (ls : loop_state) (act : Z)
+    (f : PrimString.string * (Z * (PrimString.string * (Z * (Z * bool)))))
+  : loop_state :=
+  let '(range, f1) := f in
+  let '(op, f2) := f1 in
+  let '(value, f3) := f2 in
+  let '(color, f4) := f3 in
+  let '(fill, bold) := f4 in
+  if Z.eqb act 1%Z then do_add_cond ls range op value color fill bold
+  else if Z.ltb 1%Z act then do_delete_cond ls (Z.to_nat (Z.sub act 2%Z))
+  else ls.
+
 (* The notice a refused action left, opened once, and the notice
    window itself. *)
 Definition show_notice (n : PrimString.string) : itree imguiE unit :=
@@ -1348,7 +1445,10 @@ Definition render_modals (ls_in : loop_state) : itree imguiE loop_state :=
   modal_notice "Open link" ;;
   cm <- modal_comment (active_thread_text ls0g) ;;
   let '(cmdone, cmtext) := cm in
-  ls0h <- (if cmdone then run_add_comment ls0g cmtext else Ret ls0g) ;;
+  ls0h0 <- (if cmdone then run_add_comment ls0g cmtext else Ret ls0g) ;;
+  ce <- cond_editor (rules_text (rules_of_sheet (ls_cond ls0h0) (ls_active ls0h0))) ;;
+  let '(cact, cfields) := ce in
+  let ls0h := apply_cond_action ls0h0 cact cfields in
   (* Crash recovery: OK loads the autosave, Cancel retires it. *)
   rec <- modal_confirm "Recover autosave?"
            "An autosave newer than the last save exists. Load it?" ;;

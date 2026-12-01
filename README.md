@@ -77,6 +77,15 @@ OpenGL ships with the OS as a framework; nothing extra to install.
   alignment and a number format (general, decimal with its digits,
   currency, percent or date).  OK gives that format to every selected
   cell, as one undo step.
+* The Edit menu's Conditional Formatting lists the active sheet's
+  rules and adds one: a range, starting as the selection, a comparison
+  (`>`, `>=`, `<`, `<=`, `=`, `<>` or contains) with a value, and a
+  text colour, a fill or bold for the cells that meet it.  Against a
+  numeric value a number compares as a number; otherwise the cell's
+  shown text compares, letters in either case.  The first rule a cell
+  meets styles it, in the grid and in HTML export.  Rules belong to
+  their sheet, move with inserted and deleted rows and columns, and
+  are saved with the workbook; adding or deleting one is an undo step.
 * The Data menu's Protect Sheet protects the active sheet.  Its locked
   cells, which are all cells but those the Data menu's Unlock Cells
   has unlocked, refuse new contents, and its formats, merges, rows,

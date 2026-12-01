@@ -20,6 +20,7 @@ From Rocqsheet Require Import Functions.
 From Rocqsheet Require Import ErrorWhy.
 From Rocqsheet Require Import Comments.
 From Rocqsheet Require Import Filter.
+From Rocqsheet Require Import Conditional.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -72,9 +73,11 @@ Definition render_one_cell
     else disp_raw in
   let selected := in_selection ls ref in
   let fmt := lookup_format (ls_formats ls) ref in
+  let st := cell_style_at ls ref disp_raw (cell_rgb url fmt) (fmt_bold fmt) in
+  (if Z.eqb (st_fill st) 0%Z then Ret tt else cell_fill (st_fill st)) ;;
   ev <- imgui_selectable_cell_fmt (int_of_nat c) (int_of_nat r)
                                    selected is_err disp
-                                   (fmt_bold fmt) (cell_rgb url fmt)
+                                   (st_bold st) (st_color st)
                                    (fmt_border fmt)
                                    (align_to_z (fmt_align fmt)) ;;
   (if PrimInt63.eqb (PrimString.length url) 0 then Ret tt

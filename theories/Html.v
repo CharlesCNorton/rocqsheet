@@ -15,6 +15,7 @@ From Rocqsheet Require Import Formatting.
 From Rocqsheet Require Import NumberFormat.
 From Rocqsheet Require Import State.
 From Rocqsheet Require Import Csv.
+From Rocqsheet Require Import Conditional.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -85,20 +86,59 @@ Definition html_text (url txt : PrimString.string) : PrimString.string :=
           (PrimString.cat dquote_str
             (PrimString.cat ">" (PrimString.cat (html_escape txt) "</a>"))))).
 
-(* One [<td>]: the cell's display text, with errors in red and links as
+(* The CSS of a fill; empty for none. *)
+Definition fill_style (rgb : Z) : PrimString.string :=
+  if Z.eqb rgb 0%Z then ""
+  else PrimString.cat "background-color:" (PrimString.cat (css_color rgb) ";").
+
+(* The format [f] with the text colour and boldness of [st]. *)
+Definition restyled (f : CellFormat) (st : CellStyle) : CellFormat :=
+  mkFormat (st_bold st) (st_color st) (fmt_border f) (fmt_align f)
+    (fmt_number f) (fmt_locked f).
+
+(* One [<td>]: the cell's display text, with its format and any
+   conditional formatting rule it meets, errors in red and links as
    anchors. *)
 Definition html_cell (ls : loop_state) (r : CellRef) : PrimString.string :=
   let '(txt, is_err) :=
     cell_display (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls)
                  (ls_formats ls) r in
+  let f := lookup_format (ls_formats ls) r in
+  let st := cell_style_at ls r txt (fmt_color_rgb f) (fmt_bold f) in
   let style :=
-    PrimString.cat (cell_style (lookup_format (ls_formats ls) r))
-                   (if is_err then "color:#dc5050;" else "") in
+    PrimString.cat (cell_style (restyled f st))
+      (PrimString.cat (fill_style (st_fill st))
+                      (if is_err then "color:#dc5050;" else "")) in
   let open_tag :=
     if PrimInt63.eqb (PrimString.length style) 0 then "<td>"
     else PrimString.cat "<td style='" (PrimString.cat style "'>") in
   let url := cell_url (ls_sheet ls) (ls_merges ls) (ls_parse_errs ls) r in
   PrimString.cat open_tag (PrimString.cat (html_text url txt) "</td>").
+
+(* ----- Conditional formatting rules as the dialog lists them -------- *)
+
+Definition color_part (label : PrimString.string) (rgb : Z) : PrimString.string :=
+  if Z.eqb rgb 0%Z then "" else PrimString.cat label (css_color rgb).
+
+(* A rule such as "B2:B9 > 100, text #c00000, fill #ffe080, bold". *)
+Definition rule_text (c : CondRule) : PrimString.string :=
+  PrimString.cat (range_label (cr_tl c) (cr_br c)) (
+  PrimString.cat " " (
+  PrimString.cat (show_cond_op (cr_op c)) (
+  PrimString.cat " " (
+  PrimString.cat (cr_value c) (
+  PrimString.cat (color_part ", text " (cr_color c)) (
+  PrimString.cat (color_part ", fill " (cr_fill c))
+                 (if cr_bold c then ", bold" else ""))))))).
+
+(* The rules, one per line. *)
+Fixpoint rules_text (cs : list CondRule) : PrimString.string :=
+  match cs with
+  | nil => ""
+  | c :: nil => rule_text c
+  | c :: rest =>
+    PrimString.cat (rule_text c) (PrimString.cat newline_str (rules_text rest))
+  end.
 
 (* Columns [c] to [cols - 1] of row [r]. *)
 Fixpoint html_row (ls : loop_state) (r c cols : int) (fuel : nat)

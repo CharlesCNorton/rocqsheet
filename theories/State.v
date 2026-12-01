@@ -19,6 +19,7 @@ From Rocqsheet Require Import Merges.
 From Rocqsheet Require Import Validation.
 From Rocqsheet Require Import Comments.
 From Rocqsheet Require Import Filter.
+From Rocqsheet Require Import Conditional.
 Import ListNotations.
 Import Rocqsheet.
 
@@ -651,6 +652,7 @@ Record undo_entry : Type := mkUndo {
   ue_col_widths   : list (int * Z);
   ue_named_ranges : list (PrimString.string * CellRef);
   ue_comments     : CommentMap;
+  ue_cond         : list CondRule;
   ue_desc         : PrimString.string
 }.
 
@@ -723,6 +725,9 @@ Record loop_state : Type := mkLoop {
   ls_named_ranges : list (PrimString.string * CellRef);
   (* The comment threads of the cells that have any. *)
   ls_comments : CommentMap;
+  (* The conditional formatting rules of every sheet, each holding its
+     sheet's index; the first rule a cell meets styles it. *)
+  ls_cond : list CondRule;
   (* The column filters of the grid's view: rows whose cell in a
      filtered column shows a text its filter hides are not drawn.  A
      view setting, outside the undo history and the save file. *)
@@ -873,6 +878,7 @@ Definition initial_loop_state : loop_state :=
      ls_dirty := false;
      ls_path := default_doc_path;
      ls_protected := nil;
+     ls_cond := nil;
      ls_notice := "";
      ls_rev := 0%Z |}.
 
@@ -993,6 +999,7 @@ Definition snapshot (ls : loop_state) (desc : PrimString.string)
      ue_col_widths := ls_col_widths ls;
      ue_named_ranges := ls_named_ranges ls;
      ue_comments := ls_comments ls;
+     ue_cond := ls_cond ls;
      ue_desc := desc |}.
 
 (* What text to show in the menu bar's "Undo" / "Redo" item: the
@@ -1040,6 +1047,7 @@ Definition select_cell (ls : loop_state) (r : CellRef) : loop_state :=
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -1109,6 +1117,7 @@ Definition with_extent (ls : loop_state) (e : option CellRef) : loop_state :=
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -1221,6 +1230,7 @@ Definition do_rename_sheet (ls : loop_state) (name : PrimString.string)
        ls_dirty := true;
        ls_path := ls_path ls;
        ls_protected := ls_protected ls;
+       ls_cond := ls_cond ls;
        ls_notice := ls_notice ls;
        ls_rev := ls_rev ls |}.
 
@@ -1254,6 +1264,7 @@ Definition set_dirty (ls : loop_state) (d : bool) : loop_state :=
      ls_dirty := d;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -1286,6 +1297,7 @@ Definition set_path (ls : loop_state) (p : PrimString.string) : loop_state :=
      ls_dirty := ls_dirty ls;
      ls_path := p;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -1317,6 +1329,7 @@ Definition update_fbar (ls : loop_state) (s : PrimString.string) : loop_state :=
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -1349,6 +1362,7 @@ Definition set_filters (ls : loop_state) (fs : ColumnFilters) : loop_state :=
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -1405,6 +1419,7 @@ Definition with_protected (ls : loop_state) (ps : list int) : loop_state :=
      ls_dirty := true;
      ls_path := ls_path ls;
      ls_protected := ps;
+     ls_cond := ls_cond ls;
      ls_notice := ls_notice ls;
      ls_rev := ls_rev ls |}.
 
@@ -1437,6 +1452,7 @@ Definition with_notice (ls : loop_state) (n : PrimString.string) : loop_state :=
      ls_dirty := ls_dirty ls;
      ls_path := ls_path ls;
      ls_protected := ls_protected ls;
+     ls_cond := ls_cond ls;
      ls_notice := n;
      ls_rev := ls_rev ls |}.
 
@@ -1476,6 +1492,31 @@ Definition locked_kept (fm : FormatMap) (s s' : Sheet) : bool :=
 Crane Extract Inlined Constant locked_kept =>
   "::sheet_helpers::all_indices(::Rocqsheet::GRID_SIZE, [&](int64_t _i) { return ::State::index_kept(%a0, %a1, %a2, _i); })"
   From "sheet_helpers.h".
+
+(* ----- Conditional formatting --------------------------------------- *)
+
+(* The rule that styles cell [r] of the active sheet, which shows
+   [shown]: the first whose range holds it and whose condition its
+   value meets.  An empty cell and a cell showing #PARSE meet none, and
+   a cell no rule covers is not evaluated. *)
+Definition rule_for (ls : loop_state) (r : CellRef) (shown : PrimString.string)
+  : option CondRule :=
+  if negb (any_rule_at (ls_cond ls) (ls_active ls) r) then None
+  else if mem_ref (ls_parse_errs ls) r then None
+  else
+    let rr := resolve (ls_merges ls) r in
+    match get_cell (ls_sheet ls) rr with
+    | CEmpty => None
+    | _ =>
+      match_rule (ls_cond ls) (ls_active ls) r
+        (eval_cell DEFAULT_FUEL (ls_sheet ls) rr) shown
+    end.
+
+(* The style of cell [r], which shows [shown] and whose own format
+   gives the text colour [color] and boldness [bold]. *)
+Definition cell_style_at (ls : loop_state) (r : CellRef)
+    (shown : PrimString.string) (color : Z) (bold : bool) : CellStyle :=
+  styled (rule_for ls r shown) color bold.
 
 (* The notices of refused edits. *)
 Definition locked_notice : PrimString.string :=

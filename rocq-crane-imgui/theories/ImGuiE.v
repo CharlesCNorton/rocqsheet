@@ -287,7 +287,18 @@ Inductive imguiE : Type -> Type :=
   | ECellLink         : imguiE bool
   (* Hand the URL to the system's opener, when it is an http, https or
      mailto address; true when an opener was started. *)
-  | EOpenUrl          : PrimString.string -> imguiE bool.
+  | EOpenUrl          : PrimString.string -> imguiE bool
+  (* Fill the background of the grid cell being drawn with 0xRRGGBB. *)
+  | ECellFill         : Z -> imguiE unit
+  (* The Conditional Formatting dialog over the active sheet's rules,
+     one description per line, its range field holding the text it was
+     opened with: (1, (range, (operator, (value, (text colour, (fill,
+     bold)))))) on the frame Add is clicked, the operator numbered >,
+     >=, <, <=, =, <>, contains from 0 and a colour left out 0; (2 + k,
+     _) on the frame rule k's Delete is clicked; (0, _) otherwise. *)
+  | ECondEditor       : PrimString.string ->
+                        imguiE (Z * (PrimString.string * (Z *
+                          (PrimString.string * (Z * (Z * bool)))))).
 
 (* Smart constructors. *)
 Definition glfw_should_close : itree imguiE bool := trigger EShouldClose.
@@ -489,6 +500,11 @@ Definition format_cells
 Definition cell_link : itree imguiE bool := trigger ECellLink.
 Definition open_url (url : PrimString.string) : itree imguiE bool :=
   trigger (EOpenUrl url).
+Definition cell_fill (rgb : Z) : itree imguiE unit := trigger (ECellFill rgb).
+Definition cond_editor (rules : PrimString.string)
+  : itree imguiE (Z * (PrimString.string * (Z *
+                   (PrimString.string * (Z * (Z * bool)))))) :=
+  trigger (ECondEditor rules).
 
 (* Erased-itree extraction: each constructor inlines to its C++
    helper at the call site; the inductive itself maps to the empty
@@ -601,7 +617,9 @@ Crane Extract Inductive imguiE => ""
     "modal_helpers::format_cells_open(%a0, %a1, %a2, %a3, %a4, %a5)"
     "modal_helpers::format_cells()"
     "imgui_helpers::cell_link()"
-    "imgui_helpers::open_url(%a0)" ]
+    "imgui_helpers::open_url(%a0)"
+    "imgui_helpers::cell_fill(%a0)"
+    "modal_helpers::cond_editor(%a0)" ]
   From "imgui_helpers.h" "recent_helpers.h" "modal_helpers.h"
        "autosave_helpers.h" "prefs_helpers.h".
 
@@ -807,3 +825,7 @@ Crane Extract Inlined Constant cell_link =>
   "imgui_helpers::cell_link()" From "imgui_helpers.h".
 Crane Extract Inlined Constant open_url =>
   "imgui_helpers::open_url(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant cell_fill =>
+  "imgui_helpers::cell_fill(%a0)" From "imgui_helpers.h".
+Crane Extract Inlined Constant cond_editor =>
+  "modal_helpers::cond_editor(%a0)" From "modal_helpers.h".
